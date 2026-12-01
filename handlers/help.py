@@ -1,7 +1,6 @@
 """
-Help & Limit Handlers
-Раздел помощи и информация о лимите пользователя.
-Вынесено из user_handlers — это изолированные leaf-хендлеры без FSM.
+Help Handlers
+Раздел помощи. Вынесено из user_handlers — это изолированные leaf-хендлеры без FSM.
 """
 
 import logging

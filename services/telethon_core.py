@@ -86,6 +86,11 @@ class TelethonCore:
     def __init__(self):
         self.clients: Dict[str, TelegramClient] = {}
         self.active_sessions: Dict[str, bool] = {}
+        # Сессии, находящиеся в процессе QR-авторизации: клиент подключён и
+        # держит файл, а сессия ещё не авторизована. Парсинг по ним выбирать
+        # нельзя (get_smart_session их пропускает) — иначе конфликт блокировки
+        # файла и нерабочая "пустая" сессия.
+        self.qr_pending: set = set()
         # Блокировки по имени сессии: гарантируют, что с одним .session-файлом
         # одновременно работает только одна операция. Критично для общей
         # системной сессии, которую используют все пользователи без своего
@@ -153,9 +158,13 @@ class TelethonCore:
         logger.debug(f"[SmartSession] Looking for sessions with prefix: {user_prefix}")
         logger.debug(f"[SmartSession] Sessions dir: {sessions_dir}")
         
-        # Ищем любую сессию пользователя в папке sessions
+        # Ищем сессию пользователя в папке sessions, пропуская те, что сейчас
+        # заняты QR-авторизацией (файл заблокирован подключённым клиентом)
         for session_file in sessions_dir.glob(f"{user_prefix}*.session"):
             session_name = session_file.stem  # без .session
+            if session_name in self.qr_pending:
+                logger.debug(f"[SmartSession] skip {session_name} (QR login in progress)")
+                continue
             logger.debug(f"[SmartSession] ✅ Found USER session: {session_name}")
             return session_name, True
         
@@ -296,6 +305,105 @@ class TelethonCore:
         except Exception as e:
             logger.error(f"Error signing in: {e}")
             return False, f"Ошибка авторизации: {str(e)}"
+
+    async def start_qr_login(self, session_name: str) -> Tuple[bool, Optional[Any], str]:
+        """
+        Начать QR-авторизацию (аналог «Настройки → Устройства → Связать устройство»).
+
+        Возвращает: (success, qr_login, message)
+        - success=True, qr_login=QRLogin — показываем qr.url как QR и ждём qr.wait()
+        - success=True, qr_login=None, message="ALREADY_AUTHORIZED" — сессия уже авторизована
+        - success=False, message — текст ошибки для показа пользователю
+
+        QR-логин авторизует устройство напрямую, облачный пароль (2FA) в этом
+        потоке не запрашивается — это официальное поведение Telegram.
+        """
+        try:
+            client = await self.create_client(session_name)
+            await client.connect()
+
+            if await client.is_user_authorized():
+                logger.info(f"QR login: session {session_name} already authorized, reusing")
+                await client.disconnect()
+                return True, None, "ALREADY_AUTHORIZED"
+
+            self.qr_pending.add(session_name)
+            qr = await client.qr_login()
+            logger.info(f"QR login started for session {session_name}")
+            return True, qr, "QR_READY"
+
+        except FloodWaitError as e:
+            await self.abort_qr_login(session_name)
+            return False, None, f"Слишком много попыток. Подождите {e.seconds} секунд"
+        except Exception as e:
+            logger.error(f"QR login start error for {session_name}: {e}")
+            await self.abort_qr_login(session_name)
+            return False, None, f"Ошибка запуска QR-авторизации: {str(e)}"
+
+    async def abort_qr_login(self, session_name: str) -> None:
+        """Вычистить клиента и файл незавершённой QR-авторизации."""
+        self.qr_pending.discard(session_name)
+        client = self.clients.pop(session_name, None)
+        if client:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        await self.delete_session(session_name)
+
+    async def finish_qr_login(
+        self,
+        session_name: str,
+        qr: Any,
+        timeout: Optional[float] = None
+    ) -> Tuple[bool, str, Optional[str]]:
+        """
+        Дождаться сканирования QR и завершить авторизацию.
+
+        timeout=None (по умолчанию) — ждать до естественного истечения токена
+        QR (qr.expires). Это важно для цикла автообновления: recreate() после
+        истечения гарантированно выдаёт НОВЫЙ токен, а при recreate() живого
+        токена Telegram возвращает тот же самый.
+
+        Возвращает: (success, status, phone)
+        - success=True, status="OK", phone="+7999..." — аккаунт добавлен,
+          клиент отключён, .session-файл сохранён с данными авторизации
+        - success=False, status="TIMEOUT" — не отсканирован до истечения,
+          нужно qr.recreate() и повторить
+        - success=False, status=<текст ошибки>
+
+        После TIMEOUT клиент остаётся подключённым — recreate() переиспользует
+        его. Финальная чистка (abort_qr_login) на стороне вызывающего кода.
+        """
+        try:
+            user = await qr.wait(timeout=timeout)
+        except asyncio.TimeoutError:
+            return False, "TIMEOUT", None
+        except Exception as e:
+            logger.error(f"QR wait error for {session_name}: {e}")
+            return False, str(e), None
+
+        # Успешный вход: забираем номер и отключаем клиента
+        client = self.clients.get(session_name)
+        phone = None
+        try:
+            me = await client.get_me() if client else None
+            phone = f"+{me.phone}" if me and me.phone else None
+        except Exception as e:
+            logger.warning(f"QR login: could not fetch phone for {session_name}: {e}")
+
+        self.active_sessions[session_name] = True
+        self.qr_pending.discard(session_name)
+        logger.info(f"QR login success for session {session_name} (phone={phone})")
+
+        client = self.clients.pop(session_name, None)
+        if client:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+
+        return True, "OK", phone
 
     async def get_client(self, session_name: str) -> Optional[TelegramClient]:
         """Получить активного клиента по имени сессии с автоматическим переподключением"""

@@ -112,8 +112,6 @@ def get_main_menu() -> InlineKeyboardMarkup:
              style="primary", icon="list"),
     )
     builder.row(
-        _btn("Рефералы", callback_data="show_referral",
-             style="primary", icon="ref"),
         _btn("Помощь", callback_data="help",
              style="primary", icon="help"),
     )
@@ -250,20 +248,6 @@ def get_cancel_button() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def get_limit_exceeded_menu() -> InlineKeyboardMarkup:
-    """Меню при исчерпанном лимите"""
-    builder = InlineKeyboardBuilder()
-    builder.row(
-        _btn("Купить подписку", url=config.SUPPORT_LINK,
-             style="success", icon="premium")
-    )
-    builder.row(
-        _btn("Главное меню", callback_data="back_to_main",
-             style="danger", icon="back")
-    )
-    return builder.as_markup()
-
-
 def get_admin_menu() -> InlineKeyboardMarkup:
     """Админ-панель"""
     builder = InlineKeyboardBuilder()
@@ -272,10 +256,6 @@ def get_admin_menu() -> InlineKeyboardMarkup:
              style="success", icon="premium"),
         _btn("Забрать премиум", callback_data="admin_revoke_premium",
              style="danger", icon="premium"),
-    )
-    builder.row(
-        _btn("Сбросить лимит", callback_data="admin_reset_limit",
-             style="primary", icon="success")
     )
     builder.row(
         _btn("Добавить админа", callback_data="admin_add_admin",
@@ -299,13 +279,6 @@ def get_admin_menu() -> InlineKeyboardMarkup:
              style="primary", icon="channel"),
         _btn("Рассылка по ID", callback_data="admin_broadcast_ids",
              style="primary", icon="target"),
-    )
-    # Управление доступом к парсингу
-    builder.row(
-        _btn("Открыть доступ всем", callback_data="admin_open_access",
-             style="success", icon="success"),
-        _btn("Закрыть доступ", callback_data="admin_close_access",
-             style="danger", icon="danger"),
     )
     builder.row(
         _btn("Главное меню", callback_data="back_to_main",
@@ -537,48 +510,6 @@ def get_remove_keyboard():
     """Убрать Reply-клавиатуру"""
     from aiogram.types import ReplyKeyboardRemove
     return ReplyKeyboardRemove()
-
-
-# ===== РЕФЕРАЛЬНАЯ СИСТЕМА (Feature 4) =====
-
-def get_referral_menu(ref_link: str) -> InlineKeyboardMarkup:
-    """Меню реферальной программы"""
-    builder = InlineKeyboardBuilder()
-    builder.row(
-        _btn("Скопировать ссылку", callback_data="copy_ref_link",
-             style="primary", icon="ref")
-    )
-    builder.row(
-        _btn("Моя статистика", callback_data="ref_stats",
-             style="primary", icon="chart")
-    )
-    builder.row(
-        _btn("Главное меню", callback_data="back_to_main",
-             style="danger", icon="back")
-    )
-    return builder.as_markup()
-
-
-def get_limit_exceeded_menu_v2() -> InlineKeyboardMarkup:
-    """Обновлённое меню при исчерпанном лимите с реферальной ссылкой"""
-    builder = InlineKeyboardBuilder()
-    builder.row(
-        _btn("Купить подписку", url=config.SUPPORT_LINK,
-             style="success", icon="premium")
-    )
-    builder.row(
-        _btn("Пригласить друга (+2 парсинга)", callback_data="show_referral",
-             style="primary", icon="ref")
-    )
-    builder.row(
-        _btn("Поддержка", url=config.SUPPORT_LINK,
-             style="primary", icon="help")
-    )
-    builder.row(
-        _btn("Главное меню", callback_data="back_to_main",
-             style="danger", icon="back")
-    )
-    return builder.as_markup()
 
 
 # ===== ВЫБОР ДЛЯ СКРЫТЫХ УЧАСТНИКОВ =====

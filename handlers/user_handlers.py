@@ -5,11 +5,15 @@ Handles all user interactions, FSM states, and parsing logic
 
 import logging
 import asyncio
+import io
 import time
 import re
 import html
-from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, FSInputFile
+from typing import Dict, Optional
+
+import qrcode
+from aiogram import Router, F, Bot
+from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile, InputMediaPhoto
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -38,8 +42,10 @@ router = Router()
 
 async def _record_parsing(user_id: int, target_link: str, parse_type: str,
                           time_filter, result) -> None:
-    """Списать лимит и записать парсинг в историю (общее для всех режимов)."""
-    await db.decrease_limit(user_id)
+    """Записать парсинг в историю (общее для всех режимов).
+
+    Доступ регулируется только подпиской на канал (middleware), лимиты убраны.
+    """
     await db.add_parsing_history(
         user_id=user_id,
         target_link=target_link,
@@ -48,14 +54,6 @@ async def _record_parsing(user_id: int, target_link: str, parse_type: str,
         users_found=len(result.users),
         admins_found=len(result.admins)
     )
-
-
-async def _remaining_text(user_id: int) -> str:
-    """Текст об остатке парсингов (пусто для премиума/безлимита)."""
-    limit_info = await db.check_limit(user_id)
-    if limit_info["is_premium"]:
-        return ""
-    return f"\n\n{premium.tg('premium')} Осталось парсингов: <b>{limit_info['remaining']}</b>"
 
 
 # ===== ПРОВЕРКА ПОДПИСКИ НА КАНАЛ =====
@@ -73,10 +71,8 @@ async def check_subscription(bot, user_id: int, skip_cache: bool = False) -> boo
 
 # FSM States
 class AddAccountStates(StatesGroup):
-    """Состояния для добавления аккаунта"""
-    waiting_for_phone = State()
-    waiting_for_code = State()
-    waiting_for_2fa = State()
+    """Состояния для добавления аккаунта (QR-авторизация)"""
+    waiting_for_qr = State()
 
 
 class ParsingStates(StatesGroup):
@@ -98,59 +94,24 @@ class JoinChatStates(StatesGroup):
     enter_link = State()
 
 
-# Команда /start с поддержкой реферальных ссылок
+# Команда /start
 @router.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
-    """Обработчик команды /start с Deep Linking для рефералов"""
+    """Обработчик команды /start"""
     await state.clear()
 
     user_id = message.from_user.id
     username = message.from_user.username
     first_name = message.from_user.first_name
     last_name = message.from_user.last_name
-    
-    # Проверяем реферальный аргумент (Deep Linking)
-    referrer_id = None
-    args = message.text.split()
-    if len(args) > 1:
-        try:
-            potential_referrer = int(args[1])
-            # Проверяем что реферер существует и это не сам пользователь
-            if potential_referrer != user_id:
-                referrer_user = await db.get_user(potential_referrer)
-                if referrer_user:
-                    referrer_id = potential_referrer
-                    logger.info(f"User {user_id} came from referral link of {referrer_id}")
-        except (ValueError, IndexError):
-            pass
 
     # Создаем или обновляем пользователя в БД
     user = await db.get_user(user_id)
     is_new_user = False
-    
+
     if not user:
         is_new_user = True
-        await db.create_user(user_id, username, first_name, last_name, referrer_id)
-        
-        # Начисляем бонус рефереру если есть
-        if referrer_id:
-            bonus_added = await db.add_referral_bonus(referrer_id, user_id)
-            if bonus_added:
-                # Уведомляем реферера о новом приглашённом (с кнопкой меню!)
-                try:
-                    from aiogram import Bot
-                    bot = message.bot
-                    await bot.send_message(
-                        referrer_id,
-                        f"{premium.tg('ref')} <b><u>По вашей ссылке пришёл друг!</u></b>\n\n"
-                        f"Вам начислено <b>+{config.REFERRAL_BONUS} парсинга</b>!\n\n"
-                        f"Продолжайте приглашать друзей для получения бонусов.\n\n"
-                        f"👇 Нажмите кнопку ниже для продолжения:",
-                        reply_markup=keyboards.get_main_menu(),  # Кнопка меню!
-                        parse_mode="HTML"
-                    )
-                except Exception as e:
-                    logger.warning(f"Could not notify referrer {referrer_id}: {e}")
+        await db.create_user(user_id, username, first_name, last_name)
     else:
         await db.update_user_activity(user_id)
 
@@ -185,8 +146,8 @@ async def cmd_start(message: Message, state: FSMContext):
 {premium.tg("settings")} <b>Фильтры:</b> день / неделя / месяц / 3 месяца
 {premium.tg("success")} <b>Многоаккаунтность</b> — свои Telegram аккаунты</blockquote>
 
-{premium.tg("premium")} <b>Ваш лимит:</b> {config.FREE_PARSING_LIMIT} бесплатных парсингов
-{premium.tg("ref")} <b>Реферальная программа:</b> +{config.REFERRAL_BONUS} парсинга за друга!
+{premium.tg("channel")} <b>Доступ:</b> пока вы подписаны на канал
+{premium.tg("danger")} <i>Отписались — доступ к парсеру сразу закрывается</i>
 
 {premium.tg("success")} <i>Выберите действие в меню ниже:</i>
 """
@@ -227,8 +188,8 @@ async def check_subscription_callback(callback: CallbackQuery):
 {premium.tg("settings")} <b>Фильтры:</b> день / неделя / месяц / 3 месяца
 {premium.tg("success")} <b>Многоаккаунтность</b> — свои Telegram аккаунты</blockquote>
 
-{premium.tg("premium")} <b>Ваш лимит:</b> {config.FREE_PARSING_LIMIT} бесплатных парсингов
-{premium.tg("ref")} <b>Реферальная программа:</b> +{config.REFERRAL_BONUS} парсинга за друга!
+{premium.tg("channel")} <b>Доступ:</b> пока вы подписаны на канал
+{premium.tg("danger")} <i>Отписались — доступ к парсеру сразу закрывается</i>
 
 {premium.tg("success")} <i>Выберите действие в меню ниже:</i>
 """,
@@ -263,270 +224,226 @@ async def back_to_main(callback: CallbackQuery, state: FSMContext):
 
 # ===== ДОБАВЛЕНИЕ АККАУНТА =====
 
-@router.callback_query(F.data == "add_account")
-async def start_add_account(callback: CallbackQuery, state: FSMContext):
-    """Начало процесса добавления аккаунта"""
-    text = f"""
-{premium.tg("plus")} <b><u>Добавление аккаунта</u></b>
+# ===== ДОБАВЛЕНИЕ АККАУНТА: QR-АВТОРИЗАЦИЯ =====
+# Флоу как в официальном Telegram: бот показывает QR, пользователь сканирует
+# его через Настройки → Устройства → Связать устройство. QR обновляется
+# автоматически, пока пользователь не отсканирует или не отменит.
 
-{premium.tg("settings")} Отправьте номер телефона в международном формате.
+# Сколько раз обновляем QR (токен живёт ~30с, 12 попыток ≈ 6 минут на сканирование)
+QR_MAX_ATTEMPTS = 12
 
-<blockquote>{premium.tg("success")} +79991234567
-{premium.tg("success")} +380501234567
-{premium.tg("success")} +77051234567</blockquote>
+# Активные QR-авторизации: {user_id: asyncio.Task} — одна на пользователя
+_qr_login_tasks: Dict[int, asyncio.Task] = {}
 
-{premium.tg("danger")} <i>Убедитесь, что номер указан правильно!</i>
-"""
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboards.get_cancel_button(),
-        parse_mode="HTML"
+
+def _qr_caption() -> str:
+    """Подпись под QR-кодом."""
+    return (
+        f"{premium.tg('plus')} <b><u>Добавление аккаунта</u></b>\n\n"
+        f"{premium.tg('settings')} Отсканируйте QR-код в Telegram:\n"
+        f"<blockquote>Настройки → Устройства → Связать устройство</blockquote>\n\n"
+        f"{premium.tg('list')} Код обновляется автоматически, не нужно ничего вводить.\n"
+        f"{premium.tg('danger')} <i>QR-код одноразовый — не пересылайте его никому.</i>"
     )
-    await state.set_state(AddAccountStates.waiting_for_phone)
-    await callback.answer()
 
 
-@router.message(AddAccountStates.waiting_for_phone)
-async def process_phone(message: Message, state: FSMContext):
-    """Обработка введенного телефона"""
-    user_id = message.from_user.id
+async def _cancel_qr_login(user_id: int) -> None:
+    """Отменить активную QR-авторизацию пользователя (если была)."""
+    task = _qr_login_tasks.pop(user_id, None)
+    if task and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
-    # Нормализуем номер: оставляем только цифры (убираем пробелы, дефисы,
-    # скобки, +). Иначе имя файла сессии получало пробелы и аккаунт не
-    # авторизовывался.
-    digits = re.sub(r"\D", "", message.text or "")
 
-    # Валидация номера
-    if len(digits) < 10:
-        await message.answer(
-            f"{premium.tg('danger')} <b>Неверный формат номера!</b>\n\n"
-            f"{premium.tg('settings')} Используйте формат: <code>+79991234567</code>",
+async def _edit_qr_caption(bot: Bot, chat_id: int, message_id: int,
+                           caption: str, reply_markup=None) -> bool:
+    """Безопасно поменять подпись у сообщения с QR (его могли удалить)."""
+    try:
+        await bot.edit_message_caption(
+            chat_id=chat_id,
+            message_id=message_id,
+            caption=caption,
+            reply_markup=reply_markup,
+            parse_mode="HTML"
+        )
+        return True
+    except Exception as e:
+        logger.warning(f"QR caption edit failed: {e}")
+        return False
+
+
+def _render_qr_bytes(url: str) -> bytes:
+    """PNG-байты QR-кода из tg://login URL."""
+    buf = io.BytesIO()
+    qrcode.make(url).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+async def _rerender_qr(bot: Bot, chat_id: int, message_id: int, url: str) -> bool:
+    """Заменить QR-картинку в сообщении (edit_media, подпись обновляем)."""
+    try:
+        await bot.edit_message_media(
+            chat_id=chat_id,
+            message_id=message_id,
+            media=InputMediaPhoto(
+                media=BufferedInputFile(_render_qr_bytes(url), filename="qr.png"),
+                caption=_qr_caption(),
+                parse_mode="HTML"
+            ),
             reply_markup=keyboards.get_cancel_button()
         )
-        return
+        return True
+    except TelegramBadRequest as e:
+        # Токен не изменился (редкий случай) — QR ещё валиден, это не ошибка
+        if "message is not modified" in str(e):
+            return True
+        logger.warning(f"QR media edit failed: {e}")
+        return False
+    except Exception as e:
+        logger.warning(f"QR media edit failed: {e}")
+        return False
 
-    phone = "+" + digits
 
-    # Генерируем имя сессии (только цифры — без пробелов и спецсимволов)
-    session_name = f"user_{user_id}_{digits}"
+async def _qr_login_loop(bot: Bot, user_id: int, chat_id: int, message_id: int,
+                         session_name: str, state: FSMContext, qr) -> None:
+    """Фоновый цикл QR-авторизации: ждёт сканирование, обновляет код, завершает вход."""
+    success = False
+    try:
+        for attempt in range(1, QR_MAX_ATTEMPTS + 1):
+            # Ждём до естественного истечения токена QR (~30с): после истечения
+            # recreate() гарантированно выдаёт новый токен
+            ok, status, phone = await telethon_core.finish_qr_login(session_name, qr)
 
-    # Отправляем код (показываем статус)
-    wait_msg = await message.answer("⏳ Отправляем код...")
+            if ok:
+                success = True
+                await db.save_user_session(user_id, phone, session_name)
+                await _edit_qr_caption(
+                    bot, chat_id, message_id,
+                    f"{premium.tg('success')} <b><u>Аккаунт успешно добавлен!</u></b>\n\n"
+                    f"{premium.tg('list')} Номер: <code>{html.escape(phone or 'неизвестен')}</code>\n\n"
+                    f"Теперь вы можете использовать этот аккаунт для парсинга закрытых чатов.",
+                    reply_markup=keyboards.get_main_menu()
+                )
+                await state.clear()
+                return
 
-    success, msg, phone_code_hash = await telethon_core.send_code(phone, session_name)
+            if status != "TIMEOUT":
+                # Ошибка Telethon/API (не таймаут) — показываем и прекращаем
+                await _edit_qr_caption(
+                    bot, chat_id, message_id,
+                    f"{premium.tg('danger')} <b><u>Ошибка авторизации</u></b>\n\n"
+                    f"{html.escape(str(status))}\n\n"
+                    f"Нажмите «Отмена» и попробуйте ещё раз.",
+                    reply_markup=keyboards.get_cancel_button()
+                )
+                await state.clear()
+                return
 
-    if not success:
-        # Редактируем сообщение вместо удаления+создания
-        await wait_msg.edit_text(
+            # TIMEOUT — токен протух: выпускаем новый и перерисовываем QR
+            try:
+                await qr.recreate()
+            except Exception as e:
+                logger.error(f"QR recreate failed for {session_name}: {e}")
+                await _edit_qr_caption(
+                    bot, chat_id, message_id,
+                    f"{premium.tg('danger')} <b><u>Не удалось обновить QR-код</u></b>\n\n"
+                    f"Нажмите «Отмена» и попробуйте ещё раз.",
+                    reply_markup=keyboards.get_cancel_button()
+                )
+                await state.clear()
+                return
+
+            if not await _rerender_qr(bot, chat_id, message_id, qr.url):
+                # Сообщение удалили/потеряли — прекращаем цикл
+                await state.clear()
+                return
+
+        # Попытки исчерпаны (~5 минут сканирования)
+        await _edit_qr_caption(
+            bot, chat_id, message_id,
+            f"{premium.tg('danger')} <b><u>QR-код истёк</u></b>\n\n"
+            f"Нажмите «Отмена» и добавьте аккаунт заново.",
+            reply_markup=keyboards.get_cancel_button()
+        )
+        await state.clear()
+    finally:
+        _qr_login_tasks.pop(user_id, None)
+        if not success:
+            # Незавершённая авторизация: отключаем клиента и удаляем пустой .session
+            try:
+                await telethon_core.abort_qr_login(session_name)
+            except Exception as e:
+                logger.warning(f"QR abort cleanup failed for {session_name}: {e}")
+
+
+@router.callback_query(F.data == "add_account")
+async def start_add_account(callback: CallbackQuery, state: FSMContext):
+    """Начало добавления аккаунта: показываем QR-код"""
+    user_id = callback.from_user.id
+    await state.set_state(AddAccountStates.waiting_for_qr)
+
+    # Гасим прошлый QR-процесс этого пользователя, если он ещё жив
+    await _cancel_qr_login(user_id)
+
+    session_name = f"user_{user_id}_{int(time.time())}"
+
+    ok, qr, msg = await telethon_core.start_qr_login(session_name)
+
+    if not ok:
+        await state.clear()
+        await callback.message.edit_text(
             f"{premium.tg('danger')} <b>Ошибка:</b> {html.escape(str(msg))}",
             reply_markup=keyboards.get_cancel_button(),
             parse_mode="HTML"
         )
+        await callback.answer()
         return
 
-    # Проверяем на специальный код "ALREADY_AUTHORIZED"
     if msg == "ALREADY_AUTHORIZED":
-        # Сессия уже авторизована - сохраняем и завершаем
-        await db.save_user_session(user_id, phone, session_name)
-        await wait_msg.edit_text(
+        # Свежая сессия не может быть авторизована; защитный вариант —
+        # сохраняем как есть и сообщаем об успехе
+        await db.save_user_session(user_id, None, session_name)
+        await callback.message.edit_text(
             f"{premium.tg('success')} <b><u>Аккаунт успешно добавлен!</u></b>\n\n"
-            f"{premium.tg('list')} Номер: <code>{phone}</code>\n\n"
-            f"Сессия была восстановлена из кэша.\n"
-            f"Теперь вы можете использовать этот аккаунт для парсинга.",
+            f"Сессия восстановлена. Можно парсить закрытые чаты.",
             reply_markup=keyboards.get_main_menu(),
             parse_mode="HTML"
         )
         await state.clear()
+        await callback.answer()
         return
 
-    # Сохраняем данные в FSM (включая ID сообщения для удаления)
-    await state.update_data(
-        phone=phone,
-        session_name=session_name,
-        phone_code_hash=phone_code_hash,
-        last_auth_msg_id=wait_msg.message_id  # Для очистки
-    )
-
-    # Редактируем wait_msg вместо создания нового
-    await wait_msg.edit_text(
-        f"{premium.tg('success')} <b><u>Код отправлен!</u></b>\n\n"
-        f"{premium.tg('list')} Номер: <code>{phone}</code>\n\n"
-        f"{premium.tg('channel')} Telegram отправил вам код подтверждения.\n"
-        f"<blockquote>• Сообщения от Telegram\n"
-        f"• Приложение Telegram на телефоне\n"
-        f"• SMS (если включено)</blockquote>\n\n"
-        f"{premium.tg('settings')} <b>Введите 5-значный код:</b>\n"
-        f"<i>Например: 12345</i>",
-        reply_markup=keyboards.get_cancel_button(),
-        parse_mode="HTML"
-    )
-    await state.set_state(AddAccountStates.waiting_for_code)
-
-
-@router.message(AddAccountStates.waiting_for_code)
-async def process_code(message: Message, state: FSMContext):
-    """Обработка кода авторизации"""
-    code = message.text.strip().replace('-', '').replace(' ', '')
-
-    # Удаляем сообщение пользователя с кодом (безопасность)
+    # Показываем QR как фото
     try:
-        await message.delete()
-    except Exception:
-        pass
-
-    # Проверяем что код похож на валидный
-    if not code.isdigit() or len(code) < 4 or len(code) > 6:
-        await message.answer(
-            f"{premium.tg('danger')} <b>Неверный формат кода!</b>\n\n"
-            f"Код должен состоять из 5 цифр.\n"
-            f"Введите код ещё раз:",
+        photo_msg = await callback.message.answer_photo(
+            BufferedInputFile(_render_qr_bytes(qr.url), filename="qr.png"),
+            caption=_qr_caption(),
             reply_markup=keyboards.get_cancel_button(),
             parse_mode="HTML"
         )
-        return
-
-    data = await state.get_data()
-
-    phone = data['phone']
-    session_name = data['session_name']
-    phone_code_hash = data['phone_code_hash']
-
-    wait_msg = await message.answer("⏳ Проверяем код...")
-
-    success, msg = await telethon_core.sign_in(
-        phone,
-        code,
-        phone_code_hash,
-        session_name
-    )
-
-    # Требуется 2FA
-    if msg == "NEED_2FA":
-        # Редактируем сообщение вместо удаления
-        await wait_msg.edit_text(
-            f"{premium.tg('premium')} <b><u>Требуется пароль 2FA</u></b>\n\n"
-            f"{premium.tg('settings')} У вас включена двухфакторная аутентификация.\n\n"
-            f"<b>Введите облачный пароль:</b>\n"
-            f"<i>(тот, который вы установили в настройках Telegram)</i>",
+    except Exception as e:
+        logger.error(f"QR photo send failed: {e}")
+        await state.clear()
+        await telethon_core.abort_qr_login(session_name)
+        await callback.message.edit_text(
+            f"{premium.tg('danger')} <b>Не удалось показать QR-код.</b> Попробуйте ещё раз.",
             reply_markup=keyboards.get_cancel_button(),
             parse_mode="HTML"
         )
-        await state.set_state(AddAccountStates.waiting_for_2fa)
+        await callback.answer()
         return
 
-    # Код устарел - автоматически запрашиваем новый
-    if msg == "CODE_EXPIRED":
-        logger.info(f"Code expired for {phone}, requesting new code...")
-        success_resend, msg_resend, new_hash = await telethon_core.send_code(phone, session_name)
-        
-        if success_resend and new_hash:
-            # Обновляем hash в состоянии
-            await state.update_data(phone_code_hash=new_hash)
-            await wait_msg.edit_text(
-                f"{premium.tg('danger')} <b><u>Код устарел!</u></b>\n\n"
-                f"{premium.tg('channel')} Новый код отправлен на ваш Telegram.\n\n"
-                f"{premium.tg('settings')} <b>Введите новый код:</b>",
-                reply_markup=keyboards.get_cancel_button(),
-                parse_mode="HTML"
-            )
-        elif msg_resend == "ALREADY_AUTHORIZED":
-            # Сессия уже авторизована
-            await db.save_user_session(message.from_user.id, phone, session_name)
-            await wait_msg.edit_text(
-                f"{premium.tg('success')} <b><u>Аккаунт успешно добавлен!</u></b>\n\n"
-                f"{premium.tg('list')} Номер: <code>{phone}</code>\n\n"
-                f"Сессия была восстановлена.",
-                reply_markup=keyboards.get_main_menu(),
-                parse_mode="HTML"
-            )
-            await state.clear()
-        else:
-            await wait_msg.edit_text(
-                f"❌ <b>Код устарел</b>\n\n"
-                f"Не удалось запросить новый код: {msg_resend}\n\n"
-                f"Нажмите <b>Отмена</b> и начните заново.",
-                reply_markup=keyboards.get_cancel_button(),
-                parse_mode="HTML"
-            )
-        return
+    # Фоновый цикл: сканирование / обновление QR / завершение
+    task = asyncio.create_task(_qr_login_loop(
+        callback.bot, user_id, photo_msg.chat.id, photo_msg.message_id,
+        session_name, state, qr
+    ))
+    _qr_login_tasks[user_id] = task
+    await callback.answer()
 
-    if not success:
-        # Редактируем сообщение вместо удаления
-        await wait_msg.edit_text(
-            f"{premium.tg('danger')} <b>Ошибка:</b> {html.escape(str(msg))}\n\n"
-            f"Попробуйте ввести код ещё раз.\n"
-            f"Если код устарел, нажмите <b>Отмена</b> и начните заново.",
-            reply_markup=keyboards.get_cancel_button(),
-            parse_mode="HTML"
-        )
-        return
-
-    # Успешная авторизация
-    user_id = message.from_user.id
-    await db.save_user_session(user_id, phone, session_name)
-
-    # Редактируем финальное сообщение
-    await wait_msg.edit_text(
-        f"{premium.tg('success')} <b><u>Аккаунт успешно добавлен!</u></b>\n\n"
-        f"{premium.tg('list')} Номер: <code>{phone}</code>\n\n"
-        f"Теперь вы можете использовать этот аккаунт для парсинга закрытых чатов, "
-        f"в которых состоит этот аккаунт.",
-        reply_markup=keyboards.get_main_menu(),
-        parse_mode="HTML"
-    )
-    await state.clear()
-
-
-@router.message(AddAccountStates.waiting_for_2fa)
-async def process_2fa(message: Message, state: FSMContext):
-    """Обработка пароля 2FA"""
-    password = message.text.strip()
-    data = await state.get_data()
-
-    phone = data['phone']
-    session_name = data['session_name']
-    phone_code_hash = data['phone_code_hash']
-
-    # Удаляем сообщение с паролем (безопасность!)
-    try:
-        await message.delete()
-    except Exception:
-        pass
-
-    wait_msg = await message.answer("⏳ Проверяем пароль...")
-
-    # Повторная попытка входа с паролем
-    success, msg = await telethon_core.sign_in(
-        phone,
-        "",  # Код уже был использован
-        phone_code_hash,
-        session_name,
-        password=password
-    )
-
-    if not success:
-        # Редактируем сообщение вместо удаления
-        await wait_msg.edit_text(
-            f"{premium.tg('danger')} <b>Ошибка:</b> {html.escape(str(msg))}\n\n"
-            f"Попробуйте ввести пароль еще раз:",
-            reply_markup=keyboards.get_cancel_button(),
-            parse_mode="HTML"
-        )
-        return
-
-    # Успешная авторизация
-    user_id = message.from_user.id
-    await db.save_user_session(user_id, phone, session_name)
-
-    # Редактируем финальное сообщение
-    await wait_msg.edit_text(
-        f"{premium.tg('success')} <b><u>Аккаунт успешно добавлен!</u></b>\n\n"
-        f"{premium.tg('list')} Номер: <code>{phone}</code>\n\n"
-        f"Теперь вы можете использовать этот аккаунт для парсинга.",
-        reply_markup=keyboards.get_main_menu(),
-        parse_mode="HTML"
-    )
-    await state.clear()
 
 
 # Мои аккаунты
@@ -776,21 +693,6 @@ async def start_parse_channel_posts(callback: CallbackQuery, state: FSMContext):
     """Начало парсинга последних постов канала"""
     user_id = callback.from_user.id
 
-    # СТРОГАЯ проверка лимита
-    limit_info = await db.check_limit(user_id)
-    if not limit_info["has_limit"]:
-        await callback.message.edit_text(
-            f"{premium.tg('danger')} <b><u>Лимит исчерпан ({config.FREE_PARSING_LIMIT}/{config.FREE_PARSING_LIMIT})</u></b>\n\n"
-            f"{premium.tg('danger')} Ваши бесплатные парсинги закончились.\n\n"
-            f"{premium.tg('premium')} <b>Способы получить больше:</b>\n"
-            f"{premium.tg('premium')} Купить подписку\n"
-            f"{premium.tg('ref')} Пригласить друга (+{config.REFERRAL_BONUS} парсинга)",
-            reply_markup=keyboards.get_limit_exceeded_menu_v2(),
-            parse_mode="HTML"
-        )
-        await callback.answer()
-        return
-
     await state.update_data(parse_type="channel_posts", parsing_mode="multiple")
     await callback.message.edit_text(
         f"{premium.tg('chart')} <b><u>Парсинг последних постов</u></b>\n\n"
@@ -805,21 +707,6 @@ async def start_parse_channel_posts(callback: CallbackQuery, state: FSMContext):
 async def start_parse_channel_single(callback: CallbackQuery, state: FSMContext):
     """Начало парсинга конкретного поста"""
     user_id = callback.from_user.id
-
-    # СТРОГАЯ проверка лимита
-    limit_info = await db.check_limit(user_id)
-    if not limit_info["has_limit"]:
-        await callback.message.edit_text(
-            f"{premium.tg('danger')} <b><u>Лимит исчерпан ({config.FREE_PARSING_LIMIT}/{config.FREE_PARSING_LIMIT})</u></b>\n\n"
-            f"{premium.tg('danger')} Ваши бесплатные парсинги закончились.\n\n"
-            f"{premium.tg('premium')} <b>Способы получить больше:</b>\n"
-            f"{premium.tg('premium')} Купить подписку\n"
-            f"{premium.tg('ref')} Пригласить друга (+{config.REFERRAL_BONUS} парсинга)",
-            reply_markup=keyboards.get_limit_exceeded_menu_v2(),
-            parse_mode="HTML"
-        )
-        await callback.answer()
-        return
 
     await state.update_data(parse_type="channel_single", parsing_mode="single")
     await callback.message.edit_text(
@@ -837,21 +724,6 @@ async def start_parse_channel_single(callback: CallbackQuery, state: FSMContext)
 async def start_parse_chat(callback: CallbackQuery, state: FSMContext):
     """Начало парсинга чата - показываем выбор режима"""
     user_id = callback.from_user.id
-
-    # СТРОГАЯ проверка лимита
-    limit_info = await db.check_limit(user_id)
-    if not limit_info["has_limit"]:
-        await callback.message.edit_text(
-            f"{premium.tg('danger')} <b><u>Лимит исчерпан ({config.FREE_PARSING_LIMIT}/{config.FREE_PARSING_LIMIT})</u></b>\n\n"
-            f"{premium.tg('danger')} Ваши бесплатные парсинги закончились.\n\n"
-            f"{premium.tg('premium')} <b>Способы получить больше:</b>\n"
-            f"{premium.tg('premium')} Купить подписку\n"
-            f"{premium.tg('ref')} Пригласить друга (+{config.REFERRAL_BONUS} парсинга)",
-            reply_markup=keyboards.get_limit_exceeded_menu_v2(),
-            parse_mode="HTML"
-        )
-        await callback.answer()
-        return
 
     await state.update_data(parse_type="chat")
     await callback.message.edit_text(
@@ -1232,7 +1104,7 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
             include_gender=detect_gender
         )
         
-        # Списываем лимит и пишем историю
+        # Пишем историю парсинга
         await _record_parsing(user_id, f"dialog:{chat_id}", "chat_dialogs", None, result)
 
         # Отправляем файлы
@@ -1258,8 +1130,6 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
                 )
         
         # Итоговое сообщение
-        remaining_text = await _remaining_text(user_id)
-
         premium_count = len([u for u in result.users if u.is_premium])
         
         await progress_msg.edit_text(
@@ -1829,7 +1699,7 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
             await state.clear()
             return
 
-        # Списываем лимит и пишем историю
+        # Пишем историю парсинга
         await _record_parsing(user_id, link, parse_type, time_filter, result)
 
         # Отправляем файлы
@@ -1855,16 +1725,13 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
         )
 
         # Итоговое сообщение
-        remaining_text = await _remaining_text(user_id)
-
         await progress_msg.edit_text(
             f"{premium.tg('success')} <b><u>Парсинг завершён!</u></b>\n\n"
             f"<blockquote>{premium.tg('target')} Цель: <b>{html.escape(str(result.target_title))}</b>\n"
             f"{premium.tg('group')} Пользователей: <b>{len(result.users)}</b>\n"
             f"{premium.tg('premium')} Администраторов: <b>{len(result.admins)}</b>\n"
             f"{premium.tg('chart')} Сообщений просканировано: <b>{result.total_messages_scanned}</b>\n"
-            f"{premium.tg('settings')} Время: <b>{round(result.parsing_time, 2)}</b> сек</blockquote>"
-            f"{remaining_text}",
+            f"{premium.tg('settings')} Время: <b>{round(result.parsing_time, 2)}</b> сек</blockquote>",
             parse_mode="HTML"
         )
         
@@ -1901,11 +1768,25 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "cancel")
 async def cancel_action(callback: CallbackQuery, state: FSMContext):
     """Отмена текущего действия"""
+    # Гасим активную QR-авторизацию, если она была
+    await _cancel_qr_login(callback.from_user.id)
     await state.clear()
-    await callback.message.edit_text(
-        f"{premium.tg('danger')} Действие отменено",
-        reply_markup=keyboards.get_main_menu()
-    )
+    text = f"{premium.tg('danger')} Действие отменено"
+    try:
+        await callback.message.edit_text(
+            text,
+            reply_markup=keyboards.get_main_menu()
+        )
+    except TelegramBadRequest:
+        # Сообщение-медиа (например, QR-код) нельзя редактировать текстом
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await callback.message.answer(
+            text,
+            reply_markup=keyboards.get_main_menu()
+        )
     await callback.answer()
 
 
@@ -1913,6 +1794,7 @@ async def cancel_action(callback: CallbackQuery, state: FSMContext):
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext):
     """Сбросить текущий сценарий и вернуться в меню."""
+    await _cancel_qr_login(message.from_user.id)
     await state.clear()
     await message.answer(
         f"{premium.tg('danger')} Действие отменено. Вы в главном меню.",

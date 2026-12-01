@@ -118,7 +118,9 @@ class SubscriptionMiddleware(BaseMiddleware):
         import premium
         text = (
             f"{premium.tg('danger')} <b><u>Вы отписались от канала</u></b>\n\n"
-            f"{premium.tg('channel')} Подпишитесь на канал чтобы продолжить пользоваться ботом."
+            f"{premium.tg('channel')} Обязательно подпишитесь на канал, чтобы пользоваться парсером:\n"
+            f"{CHANNEL_URL}\n\n"
+            f"{premium.tg('success')} <i>Подписались? Нажмите любую кнопку — доступ вернётся автоматически.</i>"
         )
         
         keyboard = keyboards.get_unsubscribed_menu()

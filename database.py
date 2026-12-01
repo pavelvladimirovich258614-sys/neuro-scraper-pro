@@ -423,9 +423,16 @@ class Database:
             async with db.execute("SELECT SUM(users_found) FROM parsing_history") as cursor:
                 total_users_found = (await cursor.fetchone())[0] or 0
 
+            # Subscribed users (подписка на канал = единственный доступ)
+            async with db.execute(
+                "SELECT COUNT(*) FROM users WHERE subscription_verified = 1"
+            ) as cursor:
+                subscribed_users = (await cursor.fetchone())[0] or 0
+
             return {
                 "total_users": total_users,
                 "premium_users": premium_users,
+                "subscribed_users": subscribed_users,
                 "total_parsings": total_parsings,
                 "total_users_found": total_users_found
             }

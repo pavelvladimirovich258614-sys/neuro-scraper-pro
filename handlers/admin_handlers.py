@@ -7,6 +7,7 @@ import logging
 import asyncio
 import time
 import re
+import html
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.filters import Command
@@ -16,6 +17,7 @@ from aiogram.exceptions import TelegramForbiddenError, TelegramNotFound, Telegra
 
 import keyboards
 import config
+import premium
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database import db
 
@@ -27,7 +29,6 @@ router = Router()
 class AdminStates(StatesGroup):
     """Состояния для админских действий"""
     waiting_for_user_id_premium = State()
-    waiting_for_user_id_reset = State()
     waiting_for_user_id_revoke = State()
     waiting_for_user_id_add_admin = State()
     waiting_for_user_id_remove_admin = State()
@@ -59,8 +60,8 @@ async def cmd_admin(message: Message):
         await message.answer("❌ У вас нет прав администратора")
         return
 
-    text = """
-👑 <b>Админ-панель</b>
+    text = f"""
+{premium.tg('premium')} <b><u>Админ-панель</u></b>
 
 Добро пожаловать в панель управления!
 
@@ -115,7 +116,7 @@ async def admin_give_premium_process(message: Message, state: FSMContext):
 
     if success:
         await message.answer(
-            f"✅ <b>Премиум выдан!</b>\n\n"
+            f"{premium.tg('success')} <b><u>Премиум выдан!</u></b>\n\n"
             f"User ID: <code>{target_user_id}</code>\n"
             f"Статус: Премиум активен",
             reply_markup=keyboards.get_admin_menu(),
@@ -124,66 +125,6 @@ async def admin_give_premium_process(message: Message, state: FSMContext):
     else:
         await message.answer(
             "❌ Ошибка при выдаче премиума",
-            reply_markup=keyboards.get_admin_menu()
-        )
-
-    await state.clear()
-
-
-# Сброс лимита
-@router.callback_query(F.data == "admin_reset_limit")
-async def admin_reset_limit_start(callback: CallbackQuery, state: FSMContext):
-    """Начало процесса сброса лимита"""
-    if not await is_admin(callback.from_user.id):
-        await callback.answer("❌ Нет прав", show_alert=True)
-        return
-
-    await callback.message.edit_text(
-        "🔄 <b>Сброс лимита</b>\n\n"
-        "Отправьте ID пользователя:",
-        reply_markup=keyboards.get_cancel_button(),
-        parse_mode="HTML"
-    )
-    await state.set_state(AdminStates.waiting_for_user_id_reset)
-    await callback.answer()
-
-
-@router.message(AdminStates.waiting_for_user_id_reset)
-async def admin_reset_limit_process(message: Message, state: FSMContext):
-    """Обработка сброса лимита"""
-    try:
-        target_user_id = int(message.text.strip())
-    except ValueError:
-        await message.answer(
-            "❌ Неверный формат ID. Введите числовой ID пользователя:",
-            reply_markup=keyboards.get_cancel_button()
-        )
-        return
-
-    # Проверяем существование пользователя
-    user = await db.get_user(target_user_id)
-    if not user:
-        await message.answer(
-            "❌ Пользователь не найден в базе данных",
-            reply_markup=keyboards.get_admin_menu()
-        )
-        await state.clear()
-        return
-
-    # Сбрасываем лимит
-    success = await db.reset_limit(target_user_id)
-
-    if success:
-        await message.answer(
-            f"✅ <b>Лимит сброшен!</b>\n\n"
-            f"User ID: <code>{target_user_id}</code>\n"
-            f"Парсингов доступно: {config.FREE_PARSING_LIMIT}",
-            reply_markup=keyboards.get_admin_menu(),
-            parse_mode="HTML"
-        )
-    else:
-        await message.answer(
-            "❌ Ошибка при сбросе лимита",
             reply_markup=keyboards.get_admin_menu()
         )
 
@@ -235,10 +176,9 @@ async def admin_revoke_premium_process(message: Message, state: FSMContext):
 
     if success:
         await message.answer(
-            f"✅ <b>Премиум отозван!</b>\n\n"
+            f"{premium.tg('success')} <b><u>Премиум отозван!</u></b>\n\n"
             f"User ID: <code>{target_user_id}</code>\n"
-            f"Статус: Обычный пользователь\n"
-            f"Доступно парсингов: {max(0, config.FREE_PARSING_LIMIT - user['parsing_count'])}",
+            f"Статус: Обычный пользователь",
             reply_markup=keyboards.get_admin_menu(),
             parse_mode="HTML"
         )
@@ -262,19 +202,18 @@ async def admin_stats(callback: CallbackQuery):
     stats = await db.get_stats()
 
     text = f"""
-📊 <b>Статистика бота</b>
+{premium.tg('chart')} <b><u>Статистика бота</u></b>
 
-👥 <b>Пользователи:</b>
+{premium.tg('group')} <b>Пользователи:</b>
 • Всего: {stats['total_users']}
-• Премиум: {stats['premium_users']}
-• Обычных: {stats['total_users'] - stats['premium_users']}
+• Подписаны на канал: {stats['subscribed_users']}
+• Премиум (выдан админом): {stats['premium_users']}
 
-📈 <b>Парсинг:</b>
+{premium.tg('rocket')} <b>Парсинг:</b>
 • Всего парсингов: {stats['total_parsings']}
 • Пользователей найдено: {stats['total_users_found']}
 
-💎 <b>Лимиты:</b>
-• Бесплатных парсингов: {config.FREE_PARSING_LIMIT}
+{premium.tg('channel')} <b>Доступ:</b> по подписке на канал
 """
 
     await callback.message.edit_text(
@@ -299,7 +238,7 @@ async def admin_user_stats(callback: CallbackQuery):
 
     if not user_stats:
         await callback.message.answer(
-            "ℹ️ Пользователей пока нет",
+            f"{premium.tg('list')} Пользователей пока нет",
             reply_markup=keyboards.get_admin_menu()
         )
         return
@@ -319,18 +258,18 @@ async def admin_user_stats(callback: CallbackQuery):
     start = (page - 1) * PAGE_SIZE
     display_users = user_stats[start:start + PAGE_SIZE]
 
-    text = "📈 <b>Статистика пользователей</b>\n\n"
-    text += f"<b>Всего пользователей:</b> {total_users}\n"
-    text += f"<b>Страница:</b> {page}/{total_pages}\n\n"
+    text = f"{premium.tg('chart')} <b><u>Статистика пользователей</u></b>\n\n"
+    text += f"{premium.tg('group')} <b>Всего пользователей:</b> {total_users}\n"
+    text += f"{premium.tg('settings')} <b>Страница:</b> {page}/{total_pages}\n\n"
 
     for idx, user in enumerate(display_users, start + 1):
         username = f"@{user['username']}" if user['username'] else "Нет username"
-        first_name = user['first_name'] or "Нет имени"
-        premium_badge = " 💎" if user['is_premium'] else ""
+        first_name = html.escape(user['first_name'] or "Нет имени")
+        premium_badge = f" {premium.tg('premium')}" if user['is_premium'] else ""
 
-        text += f"{idx}. <b>{first_name}</b> {premium_badge}\n"
+        text += f"{idx}. <b>{first_name}</b>{premium_badge}\n"
         text += f"   ID: <code>{user['user_id']}</code>\n"
-        text += f"   Username: {username}\n"
+        text += f"   Username: {html.escape(username)}\n"
         text += f"   Парсингов: {user['parsing_count']}\n\n"
 
     # Кнопки навигации по страницам
@@ -357,7 +296,7 @@ async def cmd_get_id(message: Message):
     username = message.from_user.username or "Не установлен"
 
     text = f"""
-ℹ️ <b>Ваша информация:</b>
+{premium.tg("list")} <b><u>Ваша информация:</u></b>
 
 ID: <code>{user_id}</code>
 Username: @{username}
@@ -372,7 +311,7 @@ Username: @{username}
 async def cmd_help(message: Message):
     """Показать помощь"""
     text = """
-❓ <b>Справка по командам</b>
+{premium.tg("help")} <b><u>Справка по командам</u></b>
 
 /start - Главное меню
 /id - Получить свой ID
@@ -380,10 +319,10 @@ async def cmd_help(message: Message):
 
 <b>Основные функции:</b>
 
-📊 Парсинг каналов - сбор активных пользователей из комментариев
-👥 Парсинг чатов - сбор участников из групповых чатов
-➕ Добавить аккаунт - для парсинга закрытых чатов
-💎 Мой лимит - проверить доступные парсинги
+{premium.tg("chart")} Парсинг каналов - сбор активных пользователей из комментариев
+{premium.tg("group")} Парсинг чатов - сбор участников из групповых чатов
+{premium.tg("plus")} Добавить аккаунт (QR-код) - для парсинга закрытых чатов
+📢 Доступ - по подписке на наш канал
 
 <b>Поддержка:</b>
 Если у вас возникли вопросы, обратитесь в поддержку через главное меню.
@@ -407,9 +346,9 @@ async def admin_add_admin_start(callback: CallbackQuery, state: FSMContext):
         return
 
     await callback.message.edit_text(
-        "👑 <b>Добавление админа бота</b>\n\n"
+        f"{premium.tg('plus')} <b><u>Добавление админа бота</u></b>\n\n"
         "Отправьте Telegram ID пользователя, которого хотите сделать админом:\n\n"
-        "<i>Пользователь сможет управлять премиумом, сбрасывать лимиты и просматривать статистику.</i>",
+        "<i>Пользователь сможет управлять премиумом и просматривать статистику.</i>",
         reply_markup=keyboards.get_cancel_button(),
         parse_mode="HTML"
     )
@@ -431,7 +370,7 @@ async def admin_add_admin_process(message: Message, state: FSMContext):
 
     if target_user_id == config.ADMIN_ID:
         await message.answer(
-            "ℹ️ Этот пользователь уже является главным админом",
+            f"{premium.tg('premium')} Этот пользователь уже является главным админом",
             reply_markup=keyboards.get_admin_menu()
         )
         await state.clear()
@@ -440,7 +379,7 @@ async def admin_add_admin_process(message: Message, state: FSMContext):
     # Проверяем, не админ ли уже
     if await db.is_bot_admin(target_user_id):
         await message.answer(
-            "ℹ️ Этот пользователь уже является админом бота",
+            f"{premium.tg('premium')} Этот пользователь уже является админом бота",
             reply_markup=keyboards.get_admin_menu()
         )
         await state.clear()
@@ -451,7 +390,7 @@ async def admin_add_admin_process(message: Message, state: FSMContext):
 
     if success:
         await message.answer(
-            f"✅ <b>Админ добавлен!</b>\n\n"
+            f"{premium.tg('success')} <b><u>Админ добавлен!</u></b>\n\n"
             f"User ID: <code>{target_user_id}</code>\n\n"
             f"Теперь этот пользователь может использовать /admin",
             reply_markup=keyboards.get_admin_menu(),
@@ -475,7 +414,7 @@ async def admin_remove_admin_start(callback: CallbackQuery, state: FSMContext):
         return
 
     await callback.message.edit_text(
-        "🚫 <b>Удаление админа бота</b>\n\n"
+        f"{premium.tg('danger')} <b><u>Удаление админа бота</u></b>\n\n"
         "Отправьте Telegram ID админа, которого хотите удалить:\n\n"
         "<i>Главного админа удалить нельзя.</i>",
         reply_markup=keyboards.get_cancel_button(),
@@ -510,7 +449,7 @@ async def admin_remove_admin_process(message: Message, state: FSMContext):
 
     if success:
         await message.answer(
-            f"✅ <b>Админ удалён!</b>\n\n"
+            f"{premium.tg('success')} <b><u>Админ удалён!</u></b>\n\n"
             f"User ID: <code>{target_user_id}</code>\n\n"
             f"Пользователь больше не имеет доступа к админ-панели.",
             reply_markup=keyboards.get_admin_menu(),
@@ -540,7 +479,7 @@ async def admin_list_admins(callback: CallbackQuery):
         user_id = admin["user_id"]
 
         if admin["is_main"]:
-            badge = "👑 Главный"
+            badge = f"{premium.tg('premium')} Главный"
         else:
             badge = "⭐️ Админ"
 
@@ -563,8 +502,6 @@ async def admin_list_admins(callback: CallbackQuery):
     await callback.answer()
 
 
-# ===== УПРАВЛЕНИЕ ГЛОБАЛЬНЫМ ДОСТУПОМ К ПАРСИНГУ =====
-
 @router.callback_query(F.data == "back_to_admin_menu")
 async def back_to_admin_menu(callback: CallbackQuery):
     """Возврат в админ-панель"""
@@ -574,55 +511,6 @@ async def back_to_admin_menu(callback: CallbackQuery):
         parse_mode="HTML"
     )
     await callback.answer()
-
-
-@router.callback_query(F.data == "admin_open_access")
-async def admin_open_access(callback: CallbackQuery):
-    """Открыть доступ к парсингу для всех пользователей"""
-    user_id = callback.from_user.id
-    
-    if not await is_admin(user_id):
-        await callback.answer("❌ Доступ запрещён", show_alert=True)
-        return
-    
-    success = await db.set_access_open(True)
-    
-    if success:
-        await callback.answer("✅ Доступ открыт для всех пользователей!", show_alert=True)
-        await callback.message.edit_text(
-            "🔓 <b>Доступ ОТКРЫТ</b>\n\n"
-            "Теперь все пользователи имеют неограниченный доступ к парсингу.\n\n"
-            "Чтобы вернуть ограничения (3 пробных парсинга), нажмите «Закрыть доступ».",
-            reply_markup=keyboards.get_admin_menu(),
-            parse_mode="HTML"
-        )
-    else:
-        await callback.answer("❌ Ошибка при изменении настроек", show_alert=True)
-
-
-@router.callback_query(F.data == "admin_close_access")
-async def admin_close_access(callback: CallbackQuery):
-    """Закрыть доступ — вернуть логику с 3 пробными парсингами"""
-    user_id = callback.from_user.id
-    
-    if not await is_admin(user_id):
-        await callback.answer("❌ Доступ запрещён", show_alert=True)
-        return
-    
-    success = await db.set_access_open(False)
-    
-    if success:
-        await callback.answer("🔒 Доступ закрыт!", show_alert=True)
-        await callback.message.edit_text(
-            "🔒 <b>Доступ ЗАКРЫТ</b>\n\n"
-            f"Новые пользователи получают только {config.FREE_PARSING_LIMIT} пробных парсингов.\n"
-            "Премиум-пользователи сохраняют неограниченный доступ.\n\n"
-            "Чтобы открыть доступ для всех, нажмите «Открыть доступ всем».",
-            reply_markup=keyboards.get_admin_menu(),
-            parse_mode="HTML"
-        )
-    else:
-        await callback.answer("❌ Ошибка при изменении настроек", show_alert=True)
 
 
 # ===== МОДУЛЬ РАССЫЛОК (Broadcast Module) =====
@@ -660,9 +548,9 @@ async def admin_broadcast_all_start(callback: CallbackQuery, state: FSMContext):
     await state.update_data(broadcast=broadcast_data)
 
     await callback.message.edit_text(
-        f"📢 <b>Массовая рассылка</b>\n\n"
-        f"Получателей: <b>{user_count}</b> пользователей\n\n"
-        f"<b>Шаг 1/4: Картинка</b>\n"
+        f"{premium.tg('channel')} <b><u>Массовая рассылка</u></b>\n\n"
+        f"{premium.tg('group')} Получателей: <b>{user_count}</b> пользователей\n\n"
+        f"{premium.tg('settings')} <b>Шаг 1/4: Картинка</b>\n"
         f"Отправьте фото или нажмите «Пропустить»:",
         reply_markup=keyboards.get_broadcast_photo_menu(),
         parse_mode="HTML"
@@ -684,8 +572,8 @@ async def admin_broadcast_ids_start(callback: CallbackQuery, state: FSMContext):
     await state.update_data(broadcast=broadcast_data)
 
     await callback.message.edit_text(
-        "🎯 <b>Рассылка по ID</b>\n\n"
-        "Отправьте список Telegram ID пользователей.\n\n"
+        f"{premium.tg('target')} <b><u>Рассылка по ID</u></b>\n\n"
+        f"{premium.tg('settings')} Отправьте список Telegram ID пользователей.\n\n"
         "<i>Можно через пробел, запятую или с новой строки:</i>\n"
         "<code>123456789 987654321</code>\n"
         "<code>123456789, 987654321</code>\n"
@@ -737,12 +625,12 @@ async def process_broadcast_ids(message: Message, state: FSMContext):
 
     warning_text = ""
     if invalid_entries:
-        warning_text = f"\n⚠️ Пропущено некорректных значений: {len(invalid_entries)}"
+        warning_text = f"\n{premium.tg('danger')} Пропущено некорректных значений: {len(invalid_entries)}"
 
     await message.answer(
-        f"🎯 <b>Рассылка по ID</b>\n\n"
-        f"Получателей: <b>{len(valid_ids)}</b>{warning_text}\n\n"
-        f"<b>Шаг 1/4: Картинка</b>\n"
+        f"{premium.tg('target')} <b><u>Рассылка по ID</u></b>\n\n"
+        f"{premium.tg('group')} Получателей: <b>{len(valid_ids)}</b>{warning_text}\n\n"
+        f"{premium.tg('settings')} <b>Шаг 1/4: Картинка</b>\n"
         f"Отправьте фото или нажмите «Пропустить»:",
         reply_markup=keyboards.get_broadcast_photo_menu(),
         parse_mode="HTML"
@@ -764,7 +652,7 @@ async def process_broadcast_photo(message: Message, state: FSMContext):
     await state.update_data(broadcast=broadcast_data)
 
     await message.answer(
-        "✅ Фото загружено!\n\n"
+        f"{premium.tg('success')} <b>Фото загружено</b>\n\n"
         "Выберите действие:",
         reply_markup=keyboards.get_broadcast_photo_edit_menu()
     )
@@ -781,7 +669,7 @@ async def process_broadcast_photo_edit(message: Message, state: FSMContext):
     await state.update_data(broadcast=broadcast_data)
 
     await message.answer(
-        "✅ Фото заменено!\n\n"
+        f"{premium.tg('success')} <b>Фото заменено</b>\n\n"
         "Выберите действие:",
         reply_markup=keyboards.get_broadcast_photo_edit_menu()
     )
@@ -792,8 +680,8 @@ async def process_broadcast_photo_edit(message: Message, state: FSMContext):
 async def broadcast_skip_photo(callback: CallbackQuery, state: FSMContext):
     """Пропуск шага с фото"""
     await callback.message.edit_text(
-        "📝 <b>Шаг 2/4: Текст сообщения</b>\n\n"
-        "Отправьте текст рассылки.\n\n"
+        f"{premium.tg('list')} <b><u>Шаг 2/4: Текст сообщения</u></b>\n\n"
+        f"{premium.tg('settings')} Отправьте текст рассылки.\n\n"
         "<i>Поддерживается HTML-форматирование:</i>\n"
         "<code>&lt;b&gt;жирный&lt;/b&gt;</code>\n"
         "<code>&lt;i&gt;курсив&lt;/i&gt;</code>\n"
@@ -809,8 +697,8 @@ async def broadcast_skip_photo(callback: CallbackQuery, state: FSMContext):
 async def broadcast_photo_next(callback: CallbackQuery, state: FSMContext):
     """Переход к шагу текста после фото"""
     await callback.message.edit_text(
-        "📝 <b>Шаг 2/4: Текст сообщения</b>\n\n"
-        "Отправьте текст рассылки.\n\n"
+        f"{premium.tg('list')} <b><u>Шаг 2/4: Текст сообщения</u></b>\n\n"
+        f"{premium.tg('settings')} Отправьте текст рассылки.\n\n"
         "<i>Поддерживается HTML-форматирование:</i>\n"
         "<code>&lt;b&gt;жирный&lt;/b&gt;</code>\n"
         "<code>&lt;i&gt;курсив&lt;/i&gt;</code>\n"
@@ -826,8 +714,8 @@ async def broadcast_photo_next(callback: CallbackQuery, state: FSMContext):
 async def broadcast_replace_photo(callback: CallbackQuery, state: FSMContext):
     """Замена фото"""
     await callback.message.edit_text(
-        "🖼 <b>Замена фото</b>\n\n"
-        "Отправьте новое фото:",
+        f"{premium.tg('settings')} <b><u>Замена фото</u></b>\n\n"
+        f"Отправьте новое фото:",
         reply_markup=keyboards.get_broadcast_text_menu(),
         parse_mode="HTML"
     )
@@ -844,8 +732,8 @@ async def broadcast_delete_photo(callback: CallbackQuery, state: FSMContext):
     await state.update_data(broadcast=broadcast_data)
 
     await callback.message.edit_text(
-        "🗑 Фото удалено.\n\n"
-        "<b>Шаг 1/4: Картинка</b>\n"
+        f"{premium.tg('danger')} Фото удалено.\n\n"
+        f"{premium.tg('settings')} <b>Шаг 1/4: Картинка</b>\n"
         "Отправьте фото или нажмите «Пропустить»:",
         reply_markup=keyboards.get_broadcast_photo_menu(),
         parse_mode="HTML"
@@ -862,17 +750,27 @@ async def process_broadcast_text(message: Message, state: FSMContext):
     logger.info(f"[BROADCAST] Received text from user {message.from_user.id}: {message.text[:50]}...")
     text = message.text
 
+    # Валидация HTML: невалидные теги уронили бы рассылку по всем получателям.
+    # Заодно это настоящий предпросмотр — текст как его увидят получатели.
+    try:
+        await message.answer(text, parse_mode="HTML")
+    except TelegramBadRequest as e:
+        await message.answer(
+            f"{premium.tg('danger')} <b><u>Невалидный HTML в тексте</u></b>\n\n"
+            f"<code>{html.escape(str(e))}</code>\n\n"
+            f"{premium.tg('settings')} Исправьте теги и отправьте текст снова "
+            f"или отправьте текст без HTML-тегов.",
+            reply_markup=keyboards.get_broadcast_text_menu()
+        )
+        return
+
     data = await state.get_data()
     broadcast_data = data.get("broadcast", get_default_broadcast_data())
     broadcast_data["text"] = text
     await state.update_data(broadcast=broadcast_data)
 
     await message.answer(
-        f"✅ Текст сохранён!\n\n"
-        f"<b>Предпросмотр текста:</b>\n"
-        f"─────────────────\n"
-        f"{text}\n"
-        f"─────────────────\n\n"
+        f"{premium.tg('success')} <b>Текст сохранён</b> (предпросмотр выше — как увидят получатели).\n\n"
         f"Выберите действие:",
         reply_markup=keyboards.get_broadcast_text_edit_menu(),
         parse_mode="HTML"
@@ -884,17 +782,25 @@ async def process_broadcast_text_edit(message: Message, state: FSMContext):
     """Обработка редактирования текста"""
     text = message.text
 
+    # Валидация HTML + настоящий предпросмотр
+    try:
+        await message.answer(text, parse_mode="HTML")
+    except TelegramBadRequest as e:
+        await message.answer(
+            f"{premium.tg('danger')} <b><u>Невалидный HTML в тексте</u></b>\n\n"
+            f"<code>{html.escape(str(e))}</code>\n\n"
+            f"{premium.tg('settings')} Исправьте теги и отправьте текст снова.",
+            reply_markup=keyboards.get_broadcast_text_menu()
+        )
+        return
+
     data = await state.get_data()
     broadcast_data = data.get("broadcast", get_default_broadcast_data())
     broadcast_data["text"] = text
     await state.update_data(broadcast=broadcast_data)
 
     await message.answer(
-        f"✅ Текст обновлён!\n\n"
-        f"<b>Предпросмотр текста:</b>\n"
-        f"─────────────────\n"
-        f"{text}\n"
-        f"─────────────────\n\n"
+        f"{premium.tg('success')} <b>Текст обновлён</b> (предпросмотр выше).\n\n"
         f"Выберите действие:",
         reply_markup=keyboards.get_broadcast_text_edit_menu(),
         parse_mode="HTML"
@@ -906,8 +812,8 @@ async def process_broadcast_text_edit(message: Message, state: FSMContext):
 async def broadcast_edit_text(callback: CallbackQuery, state: FSMContext):
     """Редактирование текста"""
     await callback.message.edit_text(
-        "✏️ <b>Редактирование текста</b>\n\n"
-        "Отправьте новый текст рассылки:",
+        f"{premium.tg('list')} <b><u>Редактирование текста</u></b>\n\n"
+        f"Отправьте новый текст рассылки:",
         reply_markup=keyboards.get_broadcast_text_menu(),
         parse_mode="HTML"
     )
@@ -926,7 +832,7 @@ async def broadcast_text_next(callback: CallbackQuery, state: FSMContext):
         button_info = f"\n\nТекущая кнопка: [{broadcast_data['button_text']}]({broadcast_data['button_url']})"
 
     await callback.message.edit_text(
-        f"🔘 <b>Шаг 3/4: URL-кнопка</b>\n\n"
+        f"{premium.tg('target')} <b><u>Шаг 3/4: URL-кнопка</u></b>\n\n"
         f"Хотите добавить кнопку со ссылкой под сообщением?{button_info}",
         reply_markup=keyboards.get_broadcast_button_menu(),
         parse_mode="HTML"
@@ -941,7 +847,7 @@ async def broadcast_text_next(callback: CallbackQuery, state: FSMContext):
 async def broadcast_add_button(callback: CallbackQuery, state: FSMContext):
     """Добавление кнопки"""
     await callback.message.edit_text(
-        "🔘 <b>Добавление URL-кнопки</b>\n\n"
+        f"{premium.tg('target')} <b><u>Добавление URL-кнопки</u></b>\n\n"
         "Отправьте данные кнопки в формате:\n"
         "<code>Текст кнопки | https://ссылка.com</code>\n\n"
         "<i>Пример:</i>\n"
@@ -997,7 +903,7 @@ async def process_broadcast_button(message: Message, state: FSMContext):
     await state.update_data(broadcast=broadcast_data)
 
     await message.answer(
-        f"✅ Кнопка добавлена!\n\n"
+        f"{premium.tg('success')} <b>Кнопка добавлена!</b>\n\n"
         f"<b>Текст:</b> {button_text}\n"
         f"<b>Ссылка:</b> {button_url}\n\n"
         f"Выберите действие:",
@@ -1017,7 +923,7 @@ async def broadcast_button_back(callback: CallbackQuery, state: FSMContext):
         button_info = f"\n\nТекущая кнопка: [{broadcast_data['button_text']}]({broadcast_data['button_url']})"
 
     await callback.message.edit_text(
-        f"🔘 <b>Шаг 3/4: URL-кнопка</b>\n\n"
+        f"{premium.tg('target')} <b><u>Шаг 3/4: URL-кнопка</u></b>\n\n"
         f"Хотите добавить кнопку со ссылкой под сообщением?{button_info}",
         reply_markup=keyboards.get_broadcast_button_menu(),
         parse_mode="HTML"
@@ -1033,8 +939,8 @@ async def broadcast_skip_button(callback: CallbackQuery, state: FSMContext):
     pin_enabled = broadcast_data.get("pin_enabled", False)
 
     await callback.message.edit_text(
-        "📌 <b>Шаг 4/4: Закрепление</b>\n\n"
-        "Закрепить сообщение в чате у получателей?\n"
+        f"{premium.tg('list')} <b><u>Шаг 4/4: Закрепление</u></b>\n\n"
+        f"Закрепить сообщение в чате у получателей?\n"
         "<i>(Старое закреплённое сообщение будет откреплено)</i>",
         reply_markup=keyboards.get_broadcast_pin_menu(pin_enabled),
         parse_mode="HTML"
@@ -1051,8 +957,8 @@ async def broadcast_button_next(callback: CallbackQuery, state: FSMContext):
     pin_enabled = broadcast_data.get("pin_enabled", False)
 
     await callback.message.edit_text(
-        "📌 <b>Шаг 4/4: Закрепление</b>\n\n"
-        "Закрепить сообщение в чате у получателей?\n"
+        f"{premium.tg('list')} <b><u>Шаг 4/4: Закрепление</u></b>\n\n"
+        f"Закрепить сообщение в чате у получателей?\n"
         "<i>(Старое закреплённое сообщение будет откреплено)</i>",
         reply_markup=keyboards.get_broadcast_pin_menu(pin_enabled),
         parse_mode="HTML"
@@ -1071,8 +977,8 @@ async def broadcast_delete_button(callback: CallbackQuery, state: FSMContext):
     await state.update_data(broadcast=broadcast_data)
 
     await callback.message.edit_text(
-        "🗑 Кнопка удалена.\n\n"
-        "🔘 <b>Шаг 3/4: URL-кнопка</b>\n\n"
+        f"{premium.tg('danger')} Кнопка удалена.\n\n"
+        f"{premium.tg('target')} <b>Шаг 3/4: URL-кнопка</b>\n\n"
         "Хотите добавить кнопку со ссылкой под сообщением?",
         reply_markup=keyboards.get_broadcast_button_menu(),
         parse_mode="HTML"
@@ -1096,7 +1002,7 @@ async def broadcast_toggle_pin(callback: CallbackQuery, state: FSMContext):
     status_text = "включено ✅" if pin_enabled else "выключено ❌"
 
     await callback.message.edit_text(
-        f"📌 <b>Шаг 4/4: Закрепление</b>\n\n"
+        f"{premium.tg('list')} <b><u>Шаг 4/4: Закрепление</u></b>\n\n"
         f"Закрепление: <b>{status_text}</b>\n\n"
         f"Закрепить сообщение в чате у получателей?\n"
         f"<i>(Старое закреплённое сообщение будет откреплено)</i>",
@@ -1127,10 +1033,10 @@ async def broadcast_preview(callback: CallbackQuery, state: FSMContext, bot: Bot
     pin_status = "✅ Да" if broadcast_data.get("pin_enabled") else "❌ Нет"
 
     info_text = (
-        f"👁 <b>ПРЕДПРОСМОТР РАССЫЛКИ</b>\n\n"
-        f"📤 Режим: {mode_text}\n"
-        f"👥 Получателей: {recipients_count}\n"
-        f"📌 Закрепить: {pin_status}\n"
+        f"{premium.tg('settings')} <b><u>ПРЕДПРОСМОТР РАССЫЛКИ</u></b>\n\n"
+        f"{premium.tg('channel')} Режим: {mode_text}\n"
+        f"{premium.tg('group')} Получателей: {recipients_count}\n"
+        f"{premium.tg('list')} Закрепить: {pin_status}\n"
         f"─────────────────\n"
         f"<i>Ниже — сообщение как его увидят пользователи:</i>"
     )
@@ -1164,7 +1070,7 @@ async def broadcast_preview(callback: CallbackQuery, state: FSMContext, bot: Bot
             )
     except Exception as e:
         await callback.message.answer(
-            f"❌ Ошибка при формировании предпросмотра:\n<code>{e}</code>\n\n"
+            f"{premium.tg('danger')} <b>Ошибка при формировании предпросмотра:</b>\n<code>{html.escape(str(e))}</code>\n\n"
             f"Проверьте правильность HTML-разметки.",
             parse_mode="HTML"
         )
@@ -1174,7 +1080,7 @@ async def broadcast_preview(callback: CallbackQuery, state: FSMContext, bot: Bot
     # Отправляем меню действий
     await callback.message.answer(
         "─────────────────\n"
-        "👆 <b>Так выглядит ваше сообщение</b>\n\n"
+        f"{premium.tg('success')} <b><u>Так выглядит ваше сообщение</u></b>\n\n"
         "Выберите действие:",
         reply_markup=keyboards.get_broadcast_preview_menu(),
         parse_mode="HTML"
@@ -1188,7 +1094,7 @@ async def broadcast_preview(callback: CallbackQuery, state: FSMContext, bot: Bot
 async def broadcast_edit(callback: CallbackQuery, state: FSMContext):
     """Меню выбора что редактировать"""
     await callback.message.edit_text(
-        "✏️ <b>Редактирование рассылки</b>\n\n"
+        f"{premium.tg('settings')} <b><u>Редактирование рассылки</u></b>\n\n"
         "Что вы хотите изменить?",
         reply_markup=keyboards.get_broadcast_edit_menu(),
         parse_mode="HTML"
@@ -1204,7 +1110,7 @@ async def broadcast_edit_photo_step(callback: CallbackQuery, state: FSMContext):
 
     if broadcast_data.get("photo_id"):
         await callback.message.edit_text(
-            "🖼 <b>Редактирование картинки</b>\n\n"
+            f"{premium.tg('settings')} <b><u>Редактирование картинки</u></b>\n\n"
             "Текущее фото загружено.\n"
             "Выберите действие:",
             reply_markup=keyboards.get_broadcast_photo_edit_menu(),
@@ -1212,7 +1118,7 @@ async def broadcast_edit_photo_step(callback: CallbackQuery, state: FSMContext):
         )
     else:
         await callback.message.edit_text(
-            "🖼 <b>Картинка</b>\n\n"
+            f"{premium.tg('settings')} <b><u>Картинка</u></b>\n\n"
             "Отправьте фото или нажмите «Пропустить»:",
             reply_markup=keyboards.get_broadcast_photo_menu()
         )
@@ -1225,7 +1131,7 @@ async def broadcast_edit_photo_step(callback: CallbackQuery, state: FSMContext):
 async def broadcast_edit_text_step(callback: CallbackQuery, state: FSMContext):
     """Редактирование текста из меню редактирования"""
     await callback.message.edit_text(
-        "📝 <b>Редактирование текста</b>\n\n"
+        f"{premium.tg('list')} <b><u>Редактирование текста</u></b>\n\n"
         "Отправьте новый текст рассылки:",
         reply_markup=keyboards.get_broadcast_text_menu(),
         parse_mode="HTML"
@@ -1285,7 +1191,7 @@ async def broadcast_edit_pin_step(callback: CallbackQuery, state: FSMContext):
 async def broadcast_cancel(callback: CallbackQuery, state: FSMContext):
     """Отмена рассылки"""
     await callback.message.edit_text(
-        "❓ <b>Отменить рассылку?</b>\n\n"
+        f"{premium.tg('danger')} <b><u>Отменить рассылку?</u></b>\n\n"
         "Все введённые данные будут потеряны.",
         reply_markup=keyboards.get_broadcast_confirm_cancel_menu(),
         parse_mode="HTML"
@@ -1298,8 +1204,8 @@ async def broadcast_confirm_cancel(callback: CallbackQuery, state: FSMContext):
     """Подтверждение отмены рассылки"""
     await state.clear()
     await callback.message.edit_text(
-        "❌ Рассылка отменена.\n\n"
-        "Возвращаю в админ-панель.",
+        f"{premium.tg('danger')} Рассылка отменена.\n\n"
+        f"{premium.tg('back')} Возвращаю в админ-панель.",
         reply_markup=keyboards.get_admin_menu()
     )
     await callback.answer()
@@ -1327,9 +1233,9 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
 
     # Отправляем сообщение о начале
     status_msg = await callback.message.edit_text(
-        f"🚀 <b>Рассылка запущена!</b>\n\n"
-        f"👥 Получателей: {len(target_ids)}\n"
-        f"⏳ Прогресс: 0/{len(target_ids)} (0%)",
+        f"{premium.tg('rocket')} <b><u>Рассылка запущена!</u></b>\n\n"
+        f"{premium.tg('group')} Получателей: {len(target_ids)}\n"
+        f"{premium.tg('settings')} Прогресс: 0/{len(target_ids)} (0%)",
         parse_mode="HTML"
     )
 
@@ -1406,12 +1312,12 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
             progress_percent = int((idx / len(target_ids)) * 100)
             try:
                 await status_msg.edit_text(
-                    f"🚀 <b>Рассылка в процессе...</b>\n\n"
-                    f"👥 Получателей: {len(target_ids)}\n"
-                    f"⏳ Прогресс: {idx}/{len(target_ids)} ({progress_percent}%)\n\n"
-                    f"✅ Успешно: {success_count}\n"
-                    f"🚫 Заблокировали: {blocked_count}\n"
-                    f"⚠️ Ошибки: {error_count}",
+                    f"{premium.tg('rocket')} <b><u>Рассылка в процессе...</u></b>\n\n"
+                    f"{premium.tg('group')} Получателей: {len(target_ids)}\n"
+                    f"{premium.tg('settings')} Прогресс: {idx}/{len(target_ids)} ({progress_percent}%)\n\n"
+                    f"{premium.tg('success')} Успешно: {success_count}\n"
+                    f"{premium.tg('danger')} Заблокировали: {blocked_count}\n"
+                    f"{premium.tg('danger')} Ошибки: {error_count}",
                     parse_mode="HTML"
                 )
             except Exception:
@@ -1422,11 +1328,11 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
 
     # Финальный отчёт
     await status_msg.edit_text(
-        f"📊 <b>Рассылка завершена!</b>\n\n"
-        f"✅ Успешно доставлено: {success_count}\n"
-        f"🚫 Бот заблокирован: {blocked_count}\n"
-        f"⚠️ Ошибки: {error_count}\n"
-        f"⏱ Время выполнения: {elapsed_time} сек",
+        f"{premium.tg('success')} <b><u>Рассылка завершена!</u></b>\n\n"
+        f"{premium.tg('success')} Успешно доставлено: {success_count}\n"
+        f"{premium.tg('danger')} Бот заблокирован: {blocked_count}\n"
+        f"{premium.tg('danger')} Ошибки: {error_count}\n"
+        f"{premium.tg('settings')} Время выполнения: {elapsed_time} сек",
         reply_markup=keyboards.get_admin_menu(),
         parse_mode="HTML"
     )

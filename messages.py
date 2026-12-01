@@ -7,7 +7,6 @@ Centralized storage for all bot text messages
 """
 
 from dataclasses import dataclass
-import config
 import premium
 
 
@@ -28,7 +27,8 @@ class BotMessages:
 {premium.tg("premium")} <b>Отчёты</b> — Excel + TXT, статистика
 {premium.tg("success")} <b>Многоаккаунтность</b> — закрытые чаты</blockquote>
 
-{premium.tg("premium")} <b>Ваш лимит:</b> {{limit}} бесплатных парсингов
+{premium.tg("channel")} <b>Доступ:</b> по подписке на канал
+{premium.tg("danger")} <i>Обязательно подпишитесь на канал, чтобы пользоваться парсером</i>
 
 {premium.tg("success")} <i>Выберите действие в меню ниже:</i>
 """
@@ -36,32 +36,6 @@ class BotMessages:
     MAIN_MENU = f"""{premium.tg("back")} <b><u>Главное меню</u></b>
 
 {premium.tg("success")} <i>Выберите действие:</i>"""
-
-    # === Лимиты ===
-    LIMIT_PREMIUM = f"""
-{premium.tg("premium")} <b><u>Премиум активен!</u></b>
-
-{premium.tg("success")} У вас <b>безлимитный</b> доступ ко всем функциям бота.
-"""
-
-    LIMIT_INFO = f"""
-{premium.tg("chart")} <b><u>Ваш лимит</u></b>
-
-{premium.tg("rocket")} Осталось парсингов: <b>{{remaining}}</b> из {{total}}
-
-{premium.tg("success")} <i>Каждый парсинг — полный отчёт в Excel и TXT.</i>
-
-{premium.tg("premium")} <i>Для безлимита — премиум подписка.</i>
-"""
-
-    LIMIT_EXCEEDED = f"""
-{premium.tg("danger")} <b><u>Лимит исчерпан ({{used}}/{{total}})</u></b>
-
-{premium.tg("danger")} Бесплатные парсинги закончились.
-
-<blockquote>{premium.tg("premium")} Купить подписку
-{premium.tg("ref")} Пригласить друга — <b>+2 парсинга</b></blockquote>
-"""
 
     # === Парсинг ===
     PARSING_START = f"""{premium.tg("rocket")} <b><u>Начинаем парсинг...</u></b>
@@ -199,21 +173,7 @@ class BotMessages:
 
     @classmethod
     def get_welcome(cls) -> str:
-        return cls.WELCOME.format(limit=config.FREE_PARSING_LIMIT)
-
-    @classmethod
-    def get_limit_info(cls, remaining: int) -> str:
-        return cls.LIMIT_INFO.format(
-            remaining=remaining,
-            total=config.FREE_PARSING_LIMIT
-        )
-
-    @classmethod
-    def get_limit_exceeded(cls) -> str:
-        return cls.LIMIT_EXCEEDED.format(
-            used=config.FREE_PARSING_LIMIT,
-            total=config.FREE_PARSING_LIMIT
-        )
+        return cls.WELCOME
 
 
 # Экспортируем как синглтон для удобства импорта
