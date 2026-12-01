@@ -178,6 +178,15 @@ class TelethonCore:
         phone: Optional[str] = None
     ) -> TelegramClient:
         """Создать и инициализировать клиента Telethon"""
+        # Если под этим именем уже есть клиент — гасим его: два экземпляра на
+        # одном .session-файле дают SQLite "database is locked"
+        old = self.clients.get(session_name)
+        if old is not None:
+            try:
+                await old.disconnect()
+            except Exception:
+                pass
+
         session_path = config.SESSIONS_DIR / f"{session_name}.session"
 
         client = TelegramClient(
@@ -417,8 +426,12 @@ class TelethonCore:
             logger.error(f"[GetClient] ❌ Session file NOT FOUND: {session_path}")
             return None
 
-        client = await self.create_client(session_name)
-        logger.debug(f"[GetClient] Client created for: {session_name}")
+        # Переиспользуем кэшированного клиента: создание нового экземпляра на
+        # тот же .session-файл при живом старом даёт "database is locked"
+        client = self.clients.get(session_name)
+        if client is None:
+            client = await self.create_client(session_name)
+            logger.debug(f"[GetClient] Client created for: {session_name}")
 
         for attempt in range(MAX_RECONNECT_ATTEMPTS):
             try:

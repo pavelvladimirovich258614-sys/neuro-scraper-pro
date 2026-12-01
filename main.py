@@ -5,6 +5,7 @@ Professional Telegram Audience Parser Bot
 
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 from datetime import datetime, time as dt_time
@@ -13,8 +14,10 @@ from logging.handlers import TimedRotatingFileHandler
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 
 import config
+import premium
 from database import db
 from handlers import user_handlers, admin_handlers, help as help_handlers
 from middlewares.subscription_middleware import SubscriptionMiddleware
@@ -157,7 +160,7 @@ async def on_error(event, bot: Bot = None):
     if update is None:
         return True
 
-    text = "⚠️ Произошла ошибка. Попробуйте ещё раз или вернитесь в меню."
+    text = f"{premium.tg('danger')} <b>Произошла ошибка.</b> Попробуйте ещё раз или вернитесь в меню."
     try:
         from keyboards import get_main_menu
         if getattr(update, "callback_query", None):
@@ -167,7 +170,16 @@ async def on_error(event, bot: Bot = None):
             except Exception:
                 pass
             if cq.message:
-                await cq.message.answer(text, reply_markup=get_main_menu())
+                # Подменяем текущее сообщение, а не копим стопку новых
+                try:
+                    await cq.message.edit_text(text, reply_markup=get_main_menu())
+                except TelegramBadRequest:
+                    # медиа-сообщение (например, QR) текстом не редактируется
+                    try:
+                        await cq.message.delete()
+                    except Exception:
+                        pass
+                    await cq.message.answer(text, reply_markup=get_main_menu())
         elif getattr(update, "message", None):
             await update.message.answer(text, reply_markup=get_main_menu())
     except Exception as notify_err:
@@ -177,8 +189,56 @@ async def on_error(event, bot: Bot = None):
     return True
 
 
+def acquire_single_instance_lock():
+    """Эксклюзивный lock на время работы процесса (борьба с двойным запуском).
+
+    Два экземпляра бота на одной машине открывают одни и те же .session-файлы
+    Telethon и ломают друг другу SQLite ("database is locked") и polling.
+
+    Возвращает файловый дескриптор lock-файла, если lock взят;
+    None — если платформа без fcntl (локальная разработка на Windows);
+    бросает RuntimeError, если бот уже запущен.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return None
+
+    lock_path = config.BASE_DIR / "bot.lock"
+    fd = open(lock_path, "w")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fd.close()
+        raise RuntimeError(
+            "Bot is already running (bot.lock is held). "
+            "Остановите существующий процесс: systemctl stop neuro-scraper"
+        )
+    fd.write(str(os.getpid()))
+    fd.flush()
+    return fd
+
+
 async def main():
     """Главная функция запуска бота"""
+    lock_fd = acquire_single_instance_lock()
+    if lock_fd is None:
+        logger.info("fcntl недоступен — single-instance lock пропущен (dev-окружение)")
+
+    try:
+        await _run_bot()
+    finally:
+        if lock_fd is not None:
+            try:
+                import fcntl
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            lock_fd.close()
+
+
+async def _run_bot():
+    """Основной запуск бота (вызывается из main после взятия lock)"""
 
     # Создание бота и диспетчера
     bot = Bot(
