@@ -2,9 +2,10 @@
 
 import time
 import types
+
 import pytest
 
-from middlewares.throttle_middleware import CallbackThrottleMiddleware, THROTTLE_WINDOW
+from middlewares.throttle_middleware import THROTTLE_WINDOW, CallbackThrottleMiddleware
 
 
 def make_callback(user_id: int, data: str):

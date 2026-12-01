@@ -7,7 +7,6 @@
 """
 
 from dataclasses import dataclass
-from typing import Optional
 
 
 @dataclass
@@ -15,8 +14,8 @@ class PostLinkInfo:
     """Результат разбора ссылки на конкретный пост."""
     is_private: bool                 # True для t.me/c/<id>/<msg>
     message_id: int                  # ID сообщения/поста
-    channel_id: Optional[int] = None  # для приватного канала (t.me/c/<id>)
-    username: Optional[str] = None    # для публичного канала (@name)
+    channel_id: int | None = None  # для приватного канала (t.me/c/<id>)
+    username: str | None = None    # для публичного канала (@name)
 
 
 def parse_post_link(link: str) -> PostLinkInfo:

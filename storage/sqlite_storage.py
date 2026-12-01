@@ -9,12 +9,12 @@ SQLite-backed FSM storage для aiogram 3.
 базы данных бота, чтобы не конкурировать за её единое соединение.
 """
 
-import json
 import asyncio
-import time
+import json
 import logging
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any
 
 import aiosqlite
 from aiogram.fsm.state import State
@@ -31,9 +31,9 @@ FSM_TTL = 24 * 3600
 class SQLiteStorage(BaseStorage):
     """Персистентное хранилище FSM на SQLite с TTL состояний."""
 
-    def __init__(self, db_path: Union[str, Path]):
+    def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
-        self._conn: Optional[aiosqlite.Connection] = None
+        self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
 
     async def _get_conn(self) -> aiosqlite.Connection:
@@ -54,7 +54,7 @@ class SQLiteStorage(BaseStorage):
             try:
                 await self._conn.execute("ALTER TABLE fsm ADD COLUMN updated_at REAL")
             except Exception:
-                pass  # колонка уже есть
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)  # колонка уже есть
             # Чистим просроченные состояния при старте (TTL)
             await self._conn.execute(
                 "DELETE FROM fsm WHERE updated_at IS NOT NULL AND updated_at < ?",
@@ -72,7 +72,7 @@ class SQLiteStorage(BaseStorage):
         )
 
     @staticmethod
-    def _resolve_state(state: Optional[Union[str, State]]) -> Optional[str]:
+    def _resolve_state(state: str | State | None) -> str | None:
         """Привести state к строке (или None)."""
         if state is None:
             return None
@@ -80,7 +80,7 @@ class SQLiteStorage(BaseStorage):
             return state.state
         return str(state)
 
-    async def set_state(self, key: StorageKey, state: Optional[Union[str, State]] = None) -> None:
+    async def set_state(self, key: StorageKey, state: str | State | None = None) -> None:
         s = self._resolve_state(state)
         skey = self._build_key(key)
         async with self._lock:
@@ -96,7 +96,7 @@ class SQLiteStorage(BaseStorage):
             )
             await conn.commit()
 
-    async def get_state(self, key: StorageKey) -> Optional[str]:
+    async def get_state(self, key: StorageKey) -> str | None:
         skey = self._build_key(key)
         async with self._lock:
             conn = await self._get_conn()
@@ -108,7 +108,7 @@ class SQLiteStorage(BaseStorage):
                     return None  # состояние просрочено — считаем отсутствующим
                 return row[0] if row else None
 
-    async def set_data(self, key: StorageKey, data: Dict[str, Any]) -> None:
+    async def set_data(self, key: StorageKey, data: dict[str, Any]) -> None:
         skey = self._build_key(key)
         payload = json.dumps(data, ensure_ascii=False) if data else None
         async with self._lock:
@@ -123,7 +123,7 @@ class SQLiteStorage(BaseStorage):
             )
             await conn.commit()
 
-    async def get_data(self, key: StorageKey) -> Dict[str, Any]:
+    async def get_data(self, key: StorageKey) -> dict[str, Any]:
         skey = self._build_key(key)
         async with self._lock:
             conn = await self._get_conn()

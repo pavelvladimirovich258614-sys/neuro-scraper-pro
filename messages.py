@@ -7,6 +7,7 @@ Centralized storage for all bot text messages
 """
 
 from dataclasses import dataclass
+
 import premium
 
 
@@ -158,7 +159,10 @@ class BotMessages:
 {premium.tg("success")} <i>Теперь этот аккаунт можно использовать для парсинга закрытых чатов.</i>
 """
 
-    PHONE_FORMAT_ERROR = f"{premium.tg('danger')} Неверный формат номера!\n\n{premium.tg('settings')} Используйте формат: +79991234567"
+    PHONE_FORMAT_ERROR = (
+        f"{premium.tg('danger')} Неверный формат номера!\n\n"
+        f"{premium.tg('settings')} Используйте формат: +79991234567"
+    )
 
     # === Прочее ===
     CANCELLED = f"{premium.tg('danger')} Действие отменено"

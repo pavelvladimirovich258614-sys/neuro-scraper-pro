@@ -7,9 +7,9 @@ import asyncio
 import logging
 import os
 import sys
-from pathlib import Path
-from datetime import datetime, time as dt_time
+from datetime import datetime
 from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -19,7 +19,8 @@ from aiogram.exceptions import TelegramBadRequest
 import config
 import premium
 from database import db
-from handlers import user_handlers, admin_handlers, help as help_handlers
+from handlers import admin_handlers, user_handlers
+from handlers import help as help_handlers
 from middlewares.subscription_middleware import SubscriptionMiddleware
 from middlewares.throttle_middleware import CallbackThrottleMiddleware
 from storage import SQLiteStorage
@@ -44,7 +45,7 @@ _background_tasks: set = set()
 async def daily_backup_task():
     """Фоновая задача для ежедневного бэкапа БД в 03:00"""
     from datetime import timedelta
-    
+
     while True:
         try:
             now = datetime.now()
@@ -52,17 +53,17 @@ async def daily_backup_task():
             next_run = now.replace(hour=3, minute=0, second=0, microsecond=0)
             if now >= next_run:
                 next_run = next_run + timedelta(days=1)
-            
+
             wait_seconds = (next_run - now).total_seconds()
             logger.info(f"Next backup scheduled in {wait_seconds / 3600:.1f} hours")
             await asyncio.sleep(wait_seconds)
-            
+
             # Выполняем бэкап
             backup_path = await db.backup_database()
             if backup_path:
                 logger.info(f"Daily backup completed: {backup_path}")
             else:
-                logger.error("Daily backup failed!")
+                logger.exception("Daily backup failed!")
         except asyncio.CancelledError:
             logger.info("Backup task cancelled")
             break
@@ -73,9 +74,7 @@ async def daily_backup_task():
 
 async def setup_bot_commands(bot: Bot):
     """Команды в меню Telegram (кнопка «Меню» слева от поля ввода)."""
-    from aiogram.types import (
-        BotCommand, BotCommandScopeDefault, BotCommandScopeChat
-    )
+    from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 
     # Команды для всех пользователей
     user_commands = [
@@ -87,7 +86,7 @@ async def setup_bot_commands(bot: Bot):
     await bot.set_my_commands(user_commands, scope=BotCommandScopeDefault())
 
     # Расширенный набор для администратора (добавляется /admin)
-    admin_commands = [BotCommand(command="admin", description="👑 Админ-панель")] + user_commands
+    admin_commands = [BotCommand(command="admin", description="👑 Админ-панель"), *user_commands]
     try:
         await bot.set_my_commands(
             admin_commands,
@@ -168,7 +167,7 @@ async def on_error(event, bot: Bot = None):
             try:
                 await cq.answer("⚠️ Произошла ошибка", show_alert=True)
             except Exception:
-                pass
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)
             if cq.message:
                 # Подменяем текущее сообщение, а не копим стопку новых
                 try:
@@ -178,7 +177,7 @@ async def on_error(event, bot: Bot = None):
                     try:
                         await cq.message.delete()
                     except Exception:
-                        pass
+                        logger.debug("Non-critical operation failed (ignored)", exc_info=True)
                     await cq.message.answer(text, reply_markup=get_main_menu())
         elif getattr(update, "message", None):
             await update.message.answer(text, reply_markup=get_main_menu())
@@ -205,15 +204,16 @@ def acquire_single_instance_lock():
         return None
 
     lock_path = config.BASE_DIR / "bot.lock"
-    fd = open(lock_path, "w")
+    # Lock fd must stay open for the process lifetime — no context manager.
+    fd = open(lock_path, "w")  # noqa: SIM115
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as err:
         fd.close()
         raise RuntimeError(
             "Bot is already running (bot.lock is held). "
             "Остановите существующий процесс: systemctl stop neuro-scraper"
-        )
+        ) from err
     fd.write(str(os.getpid()))
     fd.flush()
     return fd
@@ -233,7 +233,7 @@ async def main():
                 import fcntl
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
             except Exception:
-                pass
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)
             lock_fd.close()
 
 
@@ -279,7 +279,7 @@ async def _run_bot():
             allowed_updates=dp.resolve_used_update_types()
         )
     except Exception as e:
-        logger.error(f"Error during polling: {e}", exc_info=True)
+        logger.error(f"Error during polling: {e}")
         # Аварийное завершение должно давать ненулевой код возврата:
         # иначе systemd (Restart=always) не перезапустит упавший процесс
         raise
@@ -293,6 +293,6 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         logger.info("Bot stopped by user (Ctrl+C)")
-    except Exception as e:
-        logger.error(f"Fatal error: {e}", exc_info=True)
+    except Exception:
+        logger.exception("Fatal error:")
         sys.exit(1)

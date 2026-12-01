@@ -3,22 +3,27 @@ Admin Handlers Module
 Handles admin commands and management functions
 """
 
-import logging
 import asyncio
-import time
-import re
 import html
-from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery
+import logging
+import re
+import time
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNotFound,
+)
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.exceptions import TelegramForbiddenError, TelegramNotFound, TelegramBadRequest
-
-import keyboards
-import config
-import premium
+from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+import config
+import keyboards
+import premium
 from database import db
 
 logger = logging.getLogger(__name__)
@@ -478,17 +483,11 @@ async def admin_list_admins(callback: CallbackQuery):
     for idx, admin in enumerate(admins, 1):
         user_id = admin["user_id"]
 
-        if admin["is_main"]:
-            badge = f"{premium.tg('premium')} Главный"
-        else:
-            badge = "⭐️ Админ"
+        badge = f"{premium.tg('premium')} Главный" if admin["is_main"] else "⭐️ Админ"
 
         # Пробуем получить username из БД пользователей
         user_info = await db.get_user(user_id)
-        if user_info and user_info.get("username"):
-            username = f"@{user_info['username']}"
-        else:
-            username = "username не известен"
+        username = f"@{user_info['username']}" if user_info and user_info.get("username") else "username не известен"
 
         text += f"{idx}. {badge}\n"
         text += f"   ID: <code>{user_id}</code>\n"
@@ -1070,7 +1069,8 @@ async def broadcast_preview(callback: CallbackQuery, state: FSMContext, bot: Bot
             )
     except Exception as e:
         await callback.message.answer(
-            f"{premium.tg('danger')} <b>Ошибка при формировании предпросмотра:</b>\n<code>{html.escape(str(e))}</code>\n\n"
+            f"{premium.tg('danger')} <b>Ошибка при формировании предпросмотра:</b>\n"
+            f"<code>{html.escape(str(e))}</code>\n\n"
             f"Проверьте правильность HTML-разметки.",
             parse_mode="HTML"
         )
@@ -1286,7 +1286,8 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
                         disable_notification=True
                     )
                 except Exception:
-                    pass  # Игнорируем ошибки закрепления
+                    # Игнорируем ошибки закрепления
+                    logger.debug("Non-critical operation failed (ignored)", exc_info=True)
 
             success_count += 1
 
@@ -1321,7 +1322,8 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
                     parse_mode="HTML"
                 )
             except Exception:
-                pass  # Игнорируем ошибки обновления статуса
+                # Игнорируем ошибки обновления статуса
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)
 
     # Расчёт времени
     elapsed_time = round(time.time() - start_time, 1)

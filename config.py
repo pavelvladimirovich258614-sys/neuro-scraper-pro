@@ -5,6 +5,7 @@ Loads environment variables and provides application settings
 
 import os
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -46,14 +47,17 @@ FSM_DB_PATH = BASE_DIR / os.getenv("FSM_DB_PATH", "fsm.db")
 SESSIONS_DIR = BASE_DIR / os.getenv("SESSIONS_DIR", "sessions")
 SESSIONS_DIR.mkdir(exist_ok=True)
 
-# User Limits
-FREE_PARSING_LIMIT = 3  # Бесплатных парсингов для новых пользователей
-REFERRAL_BONUS = 2  # Бонус за приглашённого друга
-
 # Parsing Configuration
 PARSING_DELAY_MIN = 0.5  # Minimum delay between requests (seconds)
 PARSING_DELAY_MAX = 2.0  # Maximum delay between requests (seconds)
 PARSING_BATCH_SIZE = 50  # Размер пачки сообщений между паузами (антидетект)
+
+# Лимиты сбора (выбираются кнопками 200/300/500)
+MAX_POSTS_LIMIT = 500  # Максимум последних сообщений/участников за парсинг
+POSTS_LIMIT_OPTIONS = (200, 300, 500)
+
+# Bio-запросы (GetFullUserRequest): не более 12 в минуту на аккаунт — защита от бана
+BIO_REQUESTS_PER_MINUTE = 12
 
 # Telethon reliability
 MAX_FLOOD_WAIT = 300        # Макс. ожидание FloodWait (сек), дольше — прерываем
@@ -65,6 +69,7 @@ PROGRESS_UPDATE_INTERVAL = 3.0  # Мин. интервал обновления 
 # Time filters (days)
 TIME_FILTERS = {
     "day": 1,
+    "3days": 3,
     "week": 7,
     "month": 30,
     "3months": 90

@@ -1,5 +1,8 @@
 # Зависимости для разработки и тестирования
 -r requirements.txt
 
-pytest==8.3.4
-pytest-asyncio==0.24.0
+pytest==9.0.3
+pytest-asyncio==1.5.0
+
+# Линтер (CI-гейт: `ruff check .` должен проходить без ошибок)
+ruff==0.17.6

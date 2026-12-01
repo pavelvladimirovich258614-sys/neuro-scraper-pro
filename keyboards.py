@@ -8,21 +8,27 @@ Contains all inline keyboards for bot navigation
 - стандартные эмодзи из текстов кнопок убраны
 """
 
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
+from typing import Any
+
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
-from typing import List, Dict, Any
+
 import config
 import premium
-
 
 # ===== ФАБРИКА КНОПОК (единый стиль) =====
 
 def _btn(
     text: str,
-    callback_data: str = None,
-    url: str = None,
+    callback_data: str | None = None,
+    url: str | None = None,
     style: str = "primary",
-    icon: str = None,
+    icon: str | None = None,
 ) -> InlineKeyboardButton:
     """Кнопка в едином стиле: цвет + премиум-иконка.
 
@@ -156,7 +162,7 @@ def get_time_filter_menu() -> InlineKeyboardMarkup:
              style="primary", icon="success")
     )
     builder.row(
-        _btn("За всё время (Макс 200)", callback_data="time_alltime",
+        _btn("За всё время (Макс 500)", callback_data="time_alltime",
              style="primary", icon="premium")
     )
     builder.row(
@@ -428,7 +434,7 @@ def get_chat_parsing_mode_menu() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def get_dialogs_menu(dialogs: List[Dict[str, Any]]) -> InlineKeyboardMarkup:
+def get_dialogs_menu(dialogs: list[dict[str, Any]]) -> InlineKeyboardMarkup:
     """Меню выбора чата из списка диалогов пользователя"""
     builder = InlineKeyboardBuilder()
 
@@ -478,7 +484,7 @@ def get_parsing_settings_menu(
     )
 
     # Лимит
-    limit_text = f"Лимит: {limit}" if limit < 200 else "Лимит: Макс (200)"
+    limit_text = f"Лимит: {limit}" if limit < 500 else "Лимит: Макс (500)"
     builder.row(
         _btn(limit_text, callback_data="set_limit",
              style="primary", icon="premium")
@@ -497,11 +503,72 @@ def get_parsing_settings_menu(
     return builder.as_markup()
 
 
+def get_active_time_menu() -> InlineKeyboardMarkup:
+    """Меню выбора окна активности: сутки / 3 дня / 7 дней"""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        _btn("За сутки (24 часа)", callback_data="time_day",
+             style="primary", icon="success")
+    )
+    builder.row(
+        _btn("За 3 дня", callback_data="time_3days",
+             style="primary", icon="success")
+    )
+    builder.row(
+        _btn("За 7 дней", callback_data="time_week",
+             style="primary", icon="success")
+    )
+    builder.row(
+        _btn("◀️ Назад", callback_data="parse_chat",
+             style="danger", icon="back")
+    )
+    return builder.as_markup()
+
+
+def get_dialog_mode_menu() -> InlineKeyboardMarkup:
+    """Меню режима парсинга выбранного диалога (Мои Чаты)"""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        _btn("👥 Все участники (список)", callback_data="dmode_members",
+             style="primary", icon="group")
+    )
+    builder.row(
+        _btn("⚡️ Активные за сутки", callback_data="dmode_active_1",
+             style="primary", icon="chart")
+    )
+    builder.row(
+        _btn("⚡️ Активные за 3 дня", callback_data="dmode_active_3",
+             style="primary", icon="chart")
+    )
+    builder.row(
+        _btn("⚡️ Активные за 7 дней", callback_data="dmode_active_7",
+             style="primary", icon="chart")
+    )
+    builder.row(
+        _btn("◀️ Назад к чатам", callback_data="parse_chat",
+             style="danger", icon="back")
+    )
+    return builder.as_markup()
+
+
+def get_posts_limit_menu() -> ReplyKeyboardMarkup:
+    """Reply-клавиатура быстрого выбора лимита постов/участников"""
+    builder = ReplyKeyboardBuilder()
+    builder.row(
+        KeyboardButton(text="200"),
+        KeyboardButton(text="300"),
+        KeyboardButton(text="500")
+    )
+    return builder.as_markup(resize_keyboard=True, one_time_keyboard=True)
+
+
 def get_limit_input_keyboard() -> ReplyKeyboardMarkup:
     """Reply-клавиатура для ввода лимита"""
     builder = ReplyKeyboardBuilder()
     builder.row(
-        KeyboardButton(text="♾ За все время (Макс 200)")
+        KeyboardButton(text="200"),
+        KeyboardButton(text="300"),
+        KeyboardButton(text="500")
     )
     return builder.as_markup(resize_keyboard=True, one_time_keyboard=True)
 

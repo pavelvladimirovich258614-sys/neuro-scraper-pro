@@ -2,7 +2,7 @@
 
 import pytest
 
-from utils.link_parser import parse_post_link, PostLinkInfo
+from utils.link_parser import PostLinkInfo, parse_post_link
 
 
 def test_public_full_url():

@@ -3,28 +3,33 @@ User Handlers Module
 Handles all user interactions, FSM states, and parsing logic
 """
 
-import logging
 import asyncio
-import io
-import time
-import re
+import contextlib
 import html
-from typing import Dict, Optional
+import io
+import logging
+import time
 
 import qrcode
-from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile, InputMediaPhoto
-from aiogram.filters import Command, StateFilter
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    FSInputFile,
+    InputMediaPhoto,
+    Message,
+)
 
+import config
 import keyboards
 import premium
-import config
 from database import db
 from services.telethon_core import telethon_core
-from utils.excel_generator import excel_generator, SmartExportResult
+from utils.excel_generator import excel_generator
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +91,8 @@ class ParsingStates(StatesGroup):
     select_dialog = State()  # Выбор чата из "Мои чаты"
     parsing_settings = State()  # Настройки перед парсингом
     enter_limit = State()  # Ввод лимита вручную
-    enter_custom_posts = State()  # Ввод количества постов (до 200)
+    enter_custom_posts = State()  # Ввод количества постов (до 500)
+    select_dialog_mode = State()  # Выбор режима парсинга диалога (участники/активные)
 
 
 class JoinChatStates(StatesGroup):
@@ -107,17 +113,15 @@ async def cmd_start(message: Message, state: FSMContext):
 
     # Создаем или обновляем пользователя в БД
     user = await db.get_user(user_id)
-    is_new_user = False
 
     if not user:
-        is_new_user = True
         await db.create_user(user_id, username, first_name, last_name)
     else:
         await db.update_user_activity(user_id)
 
     # ===== ПРОВЕРКА ПОДПИСКИ НА КАНАЛ =====
     is_subscribed = await check_subscription(message.bot, user_id)
-    
+
     if not is_subscribed:
         # Пользователь НЕ подписан - показываем сообщение с просьбой подписаться
         user_name = first_name or username or "Пользователь"
@@ -165,14 +169,14 @@ async def cmd_start(message: Message, state: FSMContext):
 async def check_subscription_callback(callback: CallbackQuery):
     """Обработчик кнопки 'Проверить подписку'"""
     user_id = callback.from_user.id
-    
+
     # Очищаем кэш middleware для этого пользователя
     from middlewares.subscription_middleware import clear_subscription_cache
     clear_subscription_cache(user_id)
-    
+
     # Проверяем подписку напрямую (skip_cache=True)
     is_subscribed = await check_subscription(callback.bot, user_id, skip_cache=True)
-    
+
     if is_subscribed:
         # Пользователь подписан - показываем главное меню
         await callback.message.edit_text(
@@ -233,7 +237,7 @@ async def back_to_main(callback: CallbackQuery, state: FSMContext):
 QR_MAX_ATTEMPTS = 12
 
 # Активные QR-авторизации: {user_id: asyncio.Task} — одна на пользователя
-_qr_login_tasks: Dict[int, asyncio.Task] = {}
+_qr_login_tasks: dict[int, asyncio.Task] = {}
 
 
 def _qr_caption() -> str:
@@ -252,10 +256,8 @@ async def _cancel_qr_login(user_id: int) -> None:
     task = _qr_login_tasks.pop(user_id, None)
     if task and not task.done():
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
 
 
 async def _edit_qr_caption(bot: Bot, chat_id: int, message_id: int,
@@ -312,7 +314,7 @@ async def _qr_login_loop(bot: Bot, user_id: int, chat_id: int, message_id: int,
     """Фоновый цикл QR-авторизации: ждёт сканирование, обновляет код, завершает вход."""
     success = False
     try:
-        for attempt in range(1, QR_MAX_ATTEMPTS + 1):
+        for _attempt in range(1, QR_MAX_ATTEMPTS + 1):
             # Ждём до естественного истечения токена QR (~30с): после истечения
             # recreate() гарантированно выдаёт новый токен
             ok, status, phone = await telethon_core.finish_qr_login(session_name, qr)
@@ -345,8 +347,8 @@ async def _qr_login_loop(bot: Bot, user_id: int, chat_id: int, message_id: int,
             # TIMEOUT — токен протух: выпускаем новый и перерисовываем QR
             try:
                 await qr.recreate()
-            except Exception as e:
-                logger.error(f"QR recreate failed for {session_name}: {e}")
+            except Exception:
+                logger.exception(f"QR recreate failed for {session_name}:")
                 await _edit_qr_caption(
                     bot, chat_id, message_id,
                     f"{premium.tg('danger')} <b><u>Не удалось обновить QR-код</u></b>\n\n"
@@ -485,7 +487,7 @@ async def view_account(callback: CallbackQuery):
     """Просмотр информации об аккаунте"""
     session_name = callback.data.replace("view_account_", "")
     user_id = callback.from_user.id
-    
+
     # Получаем сессии пользователя
     sessions = await db.get_user_sessions(user_id)
     session_info = None
@@ -493,14 +495,14 @@ async def view_account(callback: CallbackQuery):
         if s["session_name"] == session_name:
             session_info = s
             break
-    
+
     if not session_info:
         await callback.answer("❌ Аккаунт не найден", show_alert=True)
         return
-    
+
     phone = session_info["phone_number"]
     created = session_info.get("created_at", "N/A")
-    
+
     text = f"""
 {premium.tg("list")} <b><u>Информация об аккаунте</u></b>
 
@@ -510,7 +512,7 @@ async def view_account(callback: CallbackQuery):
 
 <b>Действия:</b>
 """
-    
+
     await callback.message.edit_text(
         text,
         reply_markup=keyboards.get_account_actions_menu(session_name, phone),
@@ -525,7 +527,7 @@ async def delete_session_confirm(callback: CallbackQuery):
     """Запрос подтверждения удаления аккаунта"""
     session_name = callback.data.replace("delete_session_", "")
     user_id = callback.from_user.id
-    
+
     # Получаем информацию о сессии
     sessions = await db.get_user_sessions(user_id)
     phone = "неизвестно"
@@ -533,7 +535,7 @@ async def delete_session_confirm(callback: CallbackQuery):
         if s["session_name"] == session_name:
             phone = s["phone_number"]
             break
-    
+
     text = f"""
 {premium.tg("danger")} <b><u>Подтверждение удаления</u></b>
 
@@ -543,7 +545,7 @@ async def delete_session_confirm(callback: CallbackQuery):
 
 <b>Внимание:</b> После удаления для повторного добавления потребуется заново ввести код из Telegram.
 """
-    
+
     await callback.message.edit_text(
         text,
         reply_markup=keyboards.get_confirm_delete_menu(session_name),
@@ -558,19 +560,19 @@ async def confirm_delete_session(callback: CallbackQuery):
     """Удалить аккаунт после подтверждения"""
     session_name = callback.data.replace("confirm_delete_", "")
     user_id = callback.from_user.id
-    
+
     # Удаляем сессию из БД
     await db.deactivate_session(session_name)
-    
+
     # Удаляем файл сессии
     await telethon_core.delete_session(session_name)
-    
+
     await callback.message.edit_text(
         f"{premium.tg('success')} <b><u>Аккаунт успешно удалён!</u></b>\n\n"
         "Теперь вы можете добавить его заново при необходимости.",
         parse_mode="HTML"
     )
-    
+
     # Показываем обновлённый список
     sessions = await db.get_user_sessions(user_id)
     await callback.message.answer(
@@ -588,11 +590,11 @@ async def join_chat_menu(callback: CallbackQuery, state: FSMContext):
     """Меню вступления в чат - выбор аккаунта"""
     user_id = callback.from_user.id
     sessions = await db.get_user_sessions(user_id)
-    
+
     if not sessions:
         await callback.answer("❌ Сначала добавьте аккаунт!", show_alert=True)
         return
-    
+
     await callback.message.edit_text(
         f"{premium.tg('group')} <b><u>Вступление в чат/канал</u></b>\n\n"
         f"{premium.tg('success')} <i>Выберите аккаунт, с которого нужно вступить:</i>\n\n"
@@ -607,9 +609,9 @@ async def join_chat_menu(callback: CallbackQuery, state: FSMContext):
 async def join_with_account(callback: CallbackQuery, state: FSMContext):
     """Выбран аккаунт для вступления"""
     session_name = callback.data.replace("join_with_", "")
-    
+
     await state.update_data(join_session_name=session_name)
-    
+
     await callback.message.edit_text(
         f"{premium.tg('target')} <b><u>Ссылка на чат/канал</u></b>\n\n"
         f"{premium.tg('settings')} <b>Поддерживаемые форматы:</b>\n"
@@ -631,7 +633,7 @@ async def process_join_link(message: Message, state: FSMContext):
     link = message.text.strip()
     data = await state.get_data()
     session_name = data.get("join_session_name")
-    
+
     if not session_name:
         await message.answer(
             f"{premium.tg('danger')} Ошибка: аккаунт не выбран. Начните заново.",
@@ -639,7 +641,7 @@ async def process_join_link(message: Message, state: FSMContext):
         )
         await state.clear()
         return
-    
+
     # Валидация ссылки
     if not any(x in link for x in ["t.me/", "@"]):
         await message.answer(
@@ -649,13 +651,13 @@ async def process_join_link(message: Message, state: FSMContext):
             parse_mode="HTML"
         )
         return
-    
+
     wait_msg = await message.answer("⏳ Вступаем в чат...")
-    
+
     success, msg, chat_title = await telethon_core.join_chat(session_name, link)
-    
+
     await wait_msg.delete()
-    
+
     if success:
         title_text = f"\n{premium.tg('target')} Название: <b>{html.escape(str(chat_title))}</b>" if chat_title else ""
         await message.answer(
@@ -670,7 +672,7 @@ async def process_join_link(message: Message, state: FSMContext):
             reply_markup=keyboards.get_main_menu(),
             parse_mode="HTML"
         )
-    
+
     await state.clear()
 
 
@@ -691,8 +693,6 @@ async def show_channel_menu(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "parse_channel_posts")
 async def start_parse_channel_posts(callback: CallbackQuery, state: FSMContext):
     """Начало парсинга последних постов канала"""
-    user_id = callback.from_user.id
-
     await state.update_data(parse_type="channel_posts", parsing_mode="multiple")
     await callback.message.edit_text(
         f"{premium.tg('chart')} <b><u>Парсинг последних постов</u></b>\n\n"
@@ -706,8 +706,6 @@ async def start_parse_channel_posts(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "parse_channel_single")
 async def start_parse_channel_single(callback: CallbackQuery, state: FSMContext):
     """Начало парсинга конкретного поста"""
-    user_id = callback.from_user.id
-
     await state.update_data(parse_type="channel_single", parsing_mode="single")
     await callback.message.edit_text(
         f"{premium.tg('target')} <b><u>Парсинг конкретного поста</u></b>\n\n"
@@ -723,7 +721,6 @@ async def start_parse_channel_single(callback: CallbackQuery, state: FSMContext)
 @router.callback_query(F.data == "parse_chat")
 async def start_parse_chat(callback: CallbackQuery, state: FSMContext):
     """Начало парсинга чата - показываем выбор режима"""
-    user_id = callback.from_user.id
 
     await state.update_data(parse_type="chat")
     await callback.message.edit_text(
@@ -758,12 +755,12 @@ async def chat_mode_members(callback: CallbackQuery, state: FSMContext):
 # Выбор режима "Парсить Активных"
 @router.callback_query(F.data == "chat_mode_active", ParsingStates.select_chat_mode)
 async def chat_mode_active(callback: CallbackQuery, state: FSMContext):
-    """Режим парсинга активных пользователей"""
+    """Режим парсинга активных пользователей: сутки / 3 дня / 7 дней"""
     await state.update_data(chat_mode="active")
     await callback.message.edit_text(
         f"{premium.tg('chart')} <b><u>Парсинг активных</u></b>\n\n"
-        f"{premium.tg('settings')} <i>Выберите временной фильтр:</i>",
-        reply_markup=keyboards.get_time_filter_menu(),
+        f"{premium.tg('settings')} <i>За какой период собрать тех, кто писал в чат:</i>",
+        reply_markup=keyboards.get_active_time_menu(),
         parse_mode="HTML"
     )
     await callback.answer()
@@ -774,10 +771,10 @@ async def chat_mode_active(callback: CallbackQuery, state: FSMContext):
 async def chat_mode_dialogs(callback: CallbackQuery, state: FSMContext):
     """Режим выбора из своих чатов"""
     user_id = callback.from_user.id
-    
+
     # Получаем сессии пользователя
     sessions = await db.get_user_sessions(user_id)
-    
+
     if not sessions:
         await callback.message.edit_text(
             f"{premium.tg('danger')} <b><u>Нет добавленных аккаунтов</u></b>\n\n"
@@ -793,7 +790,7 @@ async def chat_mode_dialogs(callback: CallbackQuery, state: FSMContext):
     session_name = sessions[0]["session_name"]
     await state.update_data(session_name=session_name, chat_mode="dialogs")
 
-    wait_msg = await callback.message.edit_text(
+    await callback.message.edit_text(
         f"{premium.tg('settings')} Загружаем список ваших чатов...",
         parse_mode="HTML"
     )
@@ -827,35 +824,65 @@ async def chat_mode_dialogs(callback: CallbackQuery, state: FSMContext):
 async def select_dialog_for_parsing(callback: CallbackQuery, state: FSMContext):
     """Выбран конкретный чат из списка диалогов"""
     chat_id = int(callback.data.replace("dialog_", ""))
-    
+
     data = await state.get_data()
     dialogs = data.get("dialogs", [])
-    
+
     # Находим название чата
     chat_title = "Чат"
     for dialog in dialogs:
         if dialog.get("id") == chat_id:
             chat_title = dialog.get("title", "Чат")
             break
-    
+
     await state.update_data(
         selected_chat_id=chat_id,
         selected_chat_title=chat_title,
         # Настройки по умолчанию
         parse_bio=False,
         detect_gender=False,
-        parse_limit=200
+        parse_limit=config.MAX_POSTS_LIMIT
     )
-    
-    # Показываем меню настроек парсинга
+
+    # Показываем меню режима парсинга (участники / активные за период)
+    await callback.message.edit_text(
+        f"{premium.tg('target')} <b><u>Чат выбран</u></b>\n\n"
+        f"{premium.tg('group')} Чат: <b>{html.escape(chat_title)}</b>\n\n"
+        f"{premium.tg('settings')} <i>Что собираем:</i>",
+        reply_markup=keyboards.get_dialog_mode_menu(),
+        parse_mode="HTML"
+    )
+    await state.set_state(ParsingStates.select_dialog_mode)
+    await callback.answer()
+
+
+# Выбор режима парсинга диалога (Мои Чаты)
+@router.callback_query(F.data.startswith("dmode_"), ParsingStates.select_dialog_mode)
+async def select_dialog_mode(callback: CallbackQuery, state: FSMContext):
+    """Выбран режим: участники или активные за период"""
+    mode = callback.data.replace("dmode_", "")  # members | active_1 | active_3 | active_7
+
+    if mode == "members":
+        await state.update_data(chat_mode="members", time_filter=None, time_days=None)
+    else:
+        _, _, days_str = callback.data.partition("dmode_active_")
+        try:
+            days = max(1, min(7, int(days_str)))
+        except ValueError:
+            days = 1
+        await state.update_data(chat_mode="active", time_filter=f"{days}d", time_days=days)
+
+    data = await state.get_data()
+    chat_title = data.get("selected_chat_title", "Чат")
+
     await callback.message.edit_text(
         f"{premium.tg('settings')} <b><u>Настройки парсинга</u></b>\n\n"
         f"{premium.tg('target')} Чат: <b>{html.escape(chat_title)}</b>\n\n"
         f"{premium.tg('settings')} <i>Настройте параметры и нажмите «Начать»:</i>",
         reply_markup=keyboards.get_parsing_settings_menu(
-            parse_bio=False,
-            detect_gender=False,
-            limit=200
+            parse_bio=data.get("parse_bio", False),
+            detect_gender=data.get("detect_gender", False),
+            limit=data.get("parse_limit", config.MAX_POSTS_LIMIT)
         ),
         parse_mode="HTML"
     )
@@ -871,9 +898,9 @@ async def toggle_bio_setting(callback: CallbackQuery, state: FSMContext):
     current = data.get("parse_bio", False)
     new_value = not current
     await state.update_data(parse_bio=new_value)
-    
+
     chat_title = data.get("selected_chat_title", "Чат")
-    
+
     # Предупреждение о скорости
     warning = ""
     if new_value:
@@ -886,7 +913,7 @@ async def toggle_bio_setting(callback: CallbackQuery, state: FSMContext):
         reply_markup=keyboards.get_parsing_settings_menu(
             parse_bio=new_value,
             detect_gender=data.get("detect_gender", False),
-            limit=data.get("parse_limit", 200)
+            limit=data.get("parse_limit", config.MAX_POSTS_LIMIT)
         ),
         parse_mode="HTML"
     )
@@ -910,7 +937,7 @@ async def toggle_gender_setting(callback: CallbackQuery, state: FSMContext):
         reply_markup=keyboards.get_parsing_settings_menu(
             parse_bio=data.get("parse_bio", False),
             detect_gender=new_value,
-            limit=data.get("parse_limit", 200)
+            limit=data.get("parse_limit", config.MAX_POSTS_LIMIT)
         ),
         parse_mode="HTML"
     )
@@ -923,8 +950,8 @@ async def set_limit_prompt(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_text(
         f"{premium.tg('chart')} <b><u>Установка лимита</u></b>\n\n"
         f"{premium.tg('settings')} Введите количество последних постов для парсинга\n"
-        f"(любое число от 1 до 200):\n\n"
-        f"{premium.tg('success')} <i>Или нажмите кнопку ниже для максимума.</i>",
+        f"(любое число от 1 до {config.MAX_POSTS_LIMIT}) или выберите кнопкой:\n\n"
+        f"{premium.tg('success')} <i>Кнопки: 200 / 300 / 500.</i>",
         parse_mode="HTML"
     )
 
@@ -932,7 +959,7 @@ async def set_limit_prompt(callback: CallbackQuery, state: FSMContext):
         f"{premium.tg('success')} Введите число или нажмите кнопку:",
         reply_markup=keyboards.get_limit_input_keyboard()
     )
-    
+
     await state.set_state(ParsingStates.enter_limit)
     await callback.answer()
 
@@ -941,28 +968,28 @@ async def set_limit_prompt(callback: CallbackQuery, state: FSMContext):
 async def process_limit_input(message: Message, state: FSMContext):
     """Обработка ввода лимита"""
     text = message.text.strip()
-    
-    # Проверяем кнопку "За всё время"
-    if "♾" in text or "Макс 200" in text or "все время" in text.lower():
-        limit = 200
+
+    # Быстрый выбор кнопкой (200/300/500)
+    if text.isdigit() and int(text) in config.POSTS_LIMIT_OPTIONS:
+        limit = int(text)
     else:
         try:
             limit = int(text)
-            if limit <= 0 or limit > 200:
+            if limit <= 0 or limit > config.MAX_POSTS_LIMIT:
                 await message.answer(
-                    f"{premium.tg('danger')} Ошибка: Введите число от 1 до 200.",
+                    f"{premium.tg('danger')} Ошибка: Введите число от 1 до {config.MAX_POSTS_LIMIT}.",
                     reply_markup=keyboards.get_limit_input_keyboard()
                 )
                 return
         except ValueError:
             await message.answer(
-                f"{premium.tg('danger')} Ошибка: Введите число от 1 до 200.",
+                f"{premium.tg('danger')} Ошибка: Введите число от 1 до {config.MAX_POSTS_LIMIT}.",
                 reply_markup=keyboards.get_limit_input_keyboard()
             )
             return
-    
+
     await state.update_data(parse_limit=limit)
-    
+
     # Убираем reply клавиатуру
     await message.answer(
         f"{premium.tg('success')} Лимит установлен: <b>{limit}</b>",
@@ -993,13 +1020,13 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
     """Запуск парсинга с выбранными настройками (только для 'Мои Чаты')"""
     user_id = callback.from_user.id
     data = await state.get_data()
-    
+
     chat_id = data.get("selected_chat_id")
     session_name = data.get("session_name")
     parse_bio = data.get("parse_bio", False)
     detect_gender = data.get("detect_gender", False)
-    parse_limit = data.get("parse_limit", 200)
-    
+    parse_limit = data.get("parse_limit", config.MAX_POSTS_LIMIT)
+
     # Проверяем наличие данных для "Мои Чаты" flow
     if not chat_id:
         # Может быть это обычный flow с link - перенаправляем
@@ -1009,7 +1036,7 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
             # Вызываем правильный хэндлер напрямую
             await start_parsing(callback, state)
             return
-        
+
         await callback.message.edit_text(
             f"{premium.tg('danger')} Ошибка: сессия истекла. Начните заново из главного меню.",
             reply_markup=keyboards.get_main_menu(),
@@ -1018,7 +1045,7 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
         await state.clear()
         await callback.answer()
         return
-    
+
     if not session_name:
         # Пробуем получить сессию автоматически
         session_name, _ = telethon_core.get_smart_session(user_id)
@@ -1041,17 +1068,20 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
             "Ваш запустится автоматически, как только освободится."
         )
     else:
-        prep_text = f"{premium.tg('rocket')} <b><u>Начинаем парсинг...</u></b>\n\n{premium.tg('settings')} Подготовка..."
+        prep_text = (
+            f"{premium.tg('rocket')} <b><u>Начинаем парсинг...</u></b>\n\n"
+            f"{premium.tg('settings')} Подготовка..."
+        )
     progress_msg = await callback.message.edit_text(prep_text, parse_mode="HTML")
 
     last_update_time = [0.0]
     last_text = [""]
 
-    async def progress_callback(scanned, total, users_found, status: str = None):
+    async def progress_callback(scanned, total, users_found, status: str | None = None):
         current_time = time.time()
         if current_time - last_update_time[0] < PROGRESS_UPDATE_INTERVAL:
             return
-        
+
         status_line = f"\n\n{premium.tg('danger')} {status}" if status else ""
         new_text = (
             f"{premium.tg('rocket')} <b><u>Парсинг в процессе...</u></b>\n\n"
@@ -1060,28 +1090,45 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
             f"{status_line}\n\n"
             f"{premium.tg('settings')} <i>Пожалуйста, подождите...</i>"
         )
-        
+
         if new_text == last_text[0]:
             return
-        
+
         try:
             await progress_msg.edit_text(new_text, parse_mode="HTML")
             last_update_time[0] = current_time
             last_text[0] = new_text
         except Exception:
-            pass
-    
+            logger.debug("Non-critical operation failed (ignored)", exc_info=True)
+
     try:
-        # Парсим чат по ID
-        result = await telethon_core.parse_chat_by_id(
-            session_name=session_name,
-            chat_id=chat_id,
-            max_messages=parse_limit,
-            parse_bio=parse_bio,
-            detect_gender=detect_gender,
-            progress_callback=progress_callback
-        )
-        
+        # Роутинг по режиму, выбранному в меню диалога
+        chat_mode = data.get("chat_mode", "active")
+        time_days = data.get("time_days")
+
+        if chat_mode == "members":
+            # Список всех участников (GetParticipants) — работает и для
+            # приватных групп, где аккаунт пользователя состоит в чате
+            result = await telethon_core.parse_chat_participants(
+                session_name=session_name,
+                chat_ref=chat_id,
+                max_users=parse_limit,
+                parse_bio=parse_bio,
+                detect_gender=detect_gender,
+                progress_callback=progress_callback
+            )
+        else:
+            # Активные участники: собираем по сообщениям за окно time_days
+            result = await telethon_core.parse_chat_by_id(
+                session_name=session_name,
+                chat_id=chat_id,
+                max_messages=parse_limit,
+                time_filter_days=time_days,
+                parse_bio=parse_bio,
+                detect_gender=detect_gender,
+                progress_callback=progress_callback
+            )
+
         if result.errors:
             error_text = "\n".join(result.errors)
             await progress_msg.edit_text(
@@ -1092,69 +1139,81 @@ async def start_parsing_with_settings(callback: CallbackQuery, state: FSMContext
             await state.clear()
             await callback.answer()
             return
-        
-        # Генерируем умную выгрузку (4 файла)
+
+        # Генерируем выгрузку (Excel + TXT)
         await progress_msg.edit_text(f"{premium.tg('settings')} Создаём отчёты...", parse_mode="HTML")
-        
-        export_result = excel_generator.generate_smart_export(
+
+        excel_path, txt_path = excel_generator.generate_reports(
             result,
             parse_type="chat_dialogs",
-            time_filter=None,
+            time_filter=data.get("time_filter"),
             include_bio=parse_bio,
             include_gender=detect_gender
         )
-        
+
+        if not excel_path or not txt_path:
+            await progress_msg.edit_text(
+                f"{premium.tg('danger')} Ошибка при создании отчётов",
+                reply_markup=keyboards.get_main_menu(),
+                parse_mode="HTML"
+            )
+            await state.clear()
+            await callback.answer()
+            return
+
         # Пишем историю парсинга
         await _record_parsing(user_id, f"dialog:{chat_id}", "chat_dialogs", None, result)
 
         # Отправляем файлы
         await progress_msg.edit_text(f"{premium.tg('rocket')} Отправляем файлы...", parse_mode="HTML")
-        
-        # Отправляем все 4 файла
-        for file_path in export_result.all_paths():
-            if file_path and file_path.exists():
-                caption = ""
-                if "admins" in file_path.name:
-                    caption = f"{premium.tg('premium')} <b><u>Администраторы</u></b>"
-                elif "premium" in file_path.name:
-                    caption = f"{premium.tg('premium')} <b><u>Premium пользователи</u></b>"
-                elif "regular" in file_path.name:
-                    caption = f"{premium.tg('group')} <b><u>Обычные пользователи</u></b>"
-                elif "full_report" in file_path.name:
-                    caption = f"{premium.tg('chart')} <b><u>Полный отчёт</u></b>"
-                
-                await callback.message.answer_document(
-                    FSInputFile(file_path),
-                    caption=caption,
-                    parse_mode="HTML"
-                )
-        
+
+        # Excel (админы отделены и выделены)
+        await callback.message.answer_document(
+            FSInputFile(excel_path),
+            caption=f"{premium.tg('chart')} <b><u>Excel отчёт</u></b>\n\n"
+                    f"{premium.tg('group')} Найдено пользователей: <b>{len(result.users)}</b>\n"
+                    f"{premium.tg('premium')} Администраторов: <b>{len(result.admins)}</b>\n"
+                    f"{premium.tg('star')} Premium: <b>{len([u for u in result.users if u.is_premium])}</b>",
+            parse_mode="HTML"
+        )
+
+        # TXT (админы в самом верху)
+        await callback.message.answer_document(
+            FSInputFile(txt_path),
+            caption=f"{premium.tg('list')} <b><u>Список юзернеймов</u></b>\n\n"
+                    f"<i>{premium.tg('premium')} Админы в самом верху файла!</i>",
+            parse_mode="HTML"
+        )
+
         # Итоговое сообщение
         premium_count = len([u for u in result.users if u.is_premium])
-        
+
         await progress_msg.edit_text(
             f"{premium.tg('success')} <b><u>Парсинг завершён!</u></b>\n\n"
             f"<blockquote>{premium.tg('target')} Цель: <b>{html.escape(str(result.target_title))}</b>\n"
             f"{premium.tg('group')} Пользователей: <b>{len(result.users)}</b>\n"
             f"{premium.tg('premium')} Администраторов: <b>{len(result.admins)}</b>\n"
             f"{premium.tg('premium')} Premium: <b>{premium_count}</b>\n"
-            f"{premium.tg('settings')} Время: <b>{round(result.parsing_time, 2)}</b> сек</blockquote>"
-            f"{remaining_text}",
+            f"{premium.tg('settings')} Время: <b>{round(result.parsing_time, 2)}</b> сек</blockquote>",
             parse_mode="HTML"
         )
-        
+
         await callback.message.answer(
             f"{premium.tg('back')} <b><u>Главное меню</u></b>\n\n"
         f"{premium.tg('success')} <i>Выберите следующее действие:</i>",
             reply_markup=keyboards.get_main_menu(),
             parse_mode="HTML"
         )
-        
+
         # Удаляем файлы
-        export_result.cleanup()
-        
+        try:
+            excel_path.unlink()
+            txt_path.unlink()
+        except Exception:
+            logger.debug("Non-critical operation failed (ignored)", exc_info=True)
+
     except Exception as e:
-        logger.error(f"Parsing error: {e}", exc_info=True)
+        logger.error(f"Parsing error: {e}")
         await progress_msg.edit_text(
             f"{premium.tg('danger')} <b>Ошибка:</b> {html.escape(str(e))}",
             reply_markup=keyboards.get_main_menu(),
@@ -1174,14 +1233,14 @@ async def parse_active_instead(callback: CallbackQuery, state: FSMContext):
     """Переключиться на парсинг активных вместо участников"""
     data = await state.get_data()
     link = data.get("link")
-    
+
     if link:
         # Если ссылка уже есть - сразу парсим активных
         await state.update_data(chat_mode="active")
         await callback.message.edit_text(
             "💬 <b>Переключаемся на парсинг активных...</b>\n\n"
-            "Выберите временной фильтр:",
-            reply_markup=keyboards.get_time_filter_menu(),
+            "За какой период собрать тех, кто писал в чат:",
+            reply_markup=keyboards.get_active_time_menu(),
             parse_mode="HTML"
         )
     else:
@@ -1201,21 +1260,26 @@ async def parse_active_instead(callback: CallbackQuery, state: FSMContext):
 async def select_time_filter(callback: CallbackQuery, state: FSMContext):
     """Выбор временного фильтра -> переход к выбору аккаунта"""
     time_key = callback.data.split("_", 1)[1]
-    
+
     # Обработка "За всё время" - запрос количества постов
     if time_key == "alltime":
         await state.update_data(time_filter="alltime", time_days=None)
         await callback.message.edit_text(
             f"{premium.tg('premium')} <b><u>Парсинг за всё время</u></b>\n\n"
-            f"{premium.tg('settings')} Введите количество последних постов для парсинга (не более 200).\n\n"
+            f"{premium.tg('settings')} Введите количество последних постов "
+            f"(не более {config.MAX_POSTS_LIMIT}).\n\n"
             f"{premium.tg('danger')} <i>Учитывайте, что сервисные сообщения тоже считаются!</i>",
             reply_markup=keyboards.get_cancel_button(),
             parse_mode="HTML"
         )
+        await callback.message.answer(
+            f"{premium.tg('success')} Быстрый выбор:",
+            reply_markup=keyboards.get_posts_limit_menu()
+        )
         await state.set_state(ParsingStates.enter_custom_posts)
         await callback.answer()
         return
-    
+
     time_days = config.TIME_FILTERS.get(time_key)
 
     await state.update_data(
@@ -1224,10 +1288,10 @@ async def select_time_filter(callback: CallbackQuery, state: FSMContext):
     )
 
     user_id = callback.from_user.id
-    
+
     # 🧠 Smart Session Selection - автоматический выбор лучшей сессии
     session_name, is_user_session = telethon_core.get_smart_session(user_id)
-    
+
     # Сохраняем сессию и инициализируем опции
     await state.update_data(
         session_name=session_name,
@@ -1235,7 +1299,7 @@ async def select_time_filter(callback: CallbackQuery, state: FSMContext):
         parse_bio=False,
         detect_gender=False
     )
-    
+
     # Информируем пользователя какая сессия будет использована
     if is_user_session:
         session_info = f"{premium.tg('success')} Используется ваш аккаунт (доступ к приватным чатам)"
@@ -1244,7 +1308,7 @@ async def select_time_filter(callback: CallbackQuery, state: FSMContext):
 
     data = await state.get_data()
     parse_type = data.get("parse_type", "channel_posts")
-    
+
     # ШАГ 2: Запрос ссылки (ПЕРЕД настройками!)
     if parse_type == "channel_posts":
         link_prompt = (
@@ -1267,7 +1331,7 @@ async def select_time_filter(callback: CallbackQuery, state: FSMContext):
             f"{premium.tg('success')} @chat_name</blockquote>\n\n"
             f"{premium.tg('settings')} {session_info}"
         )
-    
+
     await callback.message.edit_text(
         link_prompt,
         reply_markup=keyboards.get_cancel_button(),
@@ -1286,7 +1350,7 @@ async def process_custom_posts(message: Message, state: FSMContext):
     # Валидация
     if not text.isdigit():
         await message.answer(
-            f"{premium.tg('danger')} Введите число от 1 до 200.",
+            f"{premium.tg('danger')} Введите число от 1 до {config.MAX_POSTS_LIMIT}.",
             reply_markup=keyboards.get_cancel_button(),
             parse_mode="HTML"
         )
@@ -1294,19 +1358,22 @@ async def process_custom_posts(message: Message, state: FSMContext):
 
     count = int(text)
 
-    # Автоматическое ограничение до 200 с предупреждением
+    # Автоматическое ограничение до MAX_POSTS_LIMIT с предупреждением
     warning_msg = ""
-    if count > 200:
-        warning_msg = f"\n\n{premium.tg('danger')} <i>Лимит ограничен 200 сообщениями. Ваш ввод ({count}) сокращён до 200.</i>"
-        count = 200
+    if count > config.MAX_POSTS_LIMIT:
+        warning_msg = (
+            f"\n\n{premium.tg('danger')} <i>Лимит ограничен {config.MAX_POSTS_LIMIT} сообщениями. "
+            f"Ваш ввод ({count}) сокращён до {config.MAX_POSTS_LIMIT}.</i>"
+        )
+        count = config.MAX_POSTS_LIMIT
     elif count < 1:
         await message.answer(
-            f"{premium.tg('danger')} <b>Минимум 1 пост.</b>\n\nВведите число от 1 до 200.",
+            f"{premium.tg('danger')} <b>Минимум 1 пост.</b>\n\nВведите число от 1 до {config.MAX_POSTS_LIMIT}.",
             reply_markup=keyboards.get_cancel_button(),
             parse_mode="HTML"
         )
         return
-    
+
     # Сохраняем max_posts
     await state.update_data(max_posts=count)
 
@@ -1328,8 +1395,6 @@ async def process_custom_posts(message: Message, state: FSMContext):
     else:
         session_info = f"{premium.tg('danger')} Используется системный аккаунт (только публичные)"
 
-    data = await state.get_data()
-    parse_type = data.get("parse_type", "channel_posts")
 
     # ШАГ 2: Запрос ссылки (ПЕРЕД настройками!)
     await message.answer(
@@ -1338,7 +1403,7 @@ async def process_custom_posts(message: Message, state: FSMContext):
         f"<blockquote>{premium.tg('success')} https://t.me/channel_name\n"
         f"{premium.tg('success')} @channel_name</blockquote>\n\n"
         f"{premium.tg('settings')} {session_info}",
-        reply_markup=keyboards.get_cancel_button(),
+        reply_markup=keyboards.get_remove_keyboard(),
         parse_mode="HTML"
     )
     await state.set_state(ParsingStates.enter_link)
@@ -1349,21 +1414,16 @@ async def process_custom_posts(message: Message, state: FSMContext):
 async def select_session(callback: CallbackQuery, state: FSMContext):
     """Выбор сессии для парсинга -> показываем опции Bio/Gender"""
     session_key = callback.data.replace("session_", "")
-    
-    if session_key == "system":
-        session_name = config.SYSTEM_SESSION_NAME
-    else:
-        session_name = session_key
-    
+
+    session_name = config.SYSTEM_SESSION_NAME if session_key == "system" else session_key
+
     # Инициализируем опции парсинга (по умолчанию выключены)
     await state.update_data(
         session_name=session_name,
         parse_bio=False,
         detect_gender=False
     )
-    
-    data = await state.get_data()
-    parse_type = data.get("parse_type", "channel_posts")
+
 
     # Показываем меню настроек перед парсингом
     await callback.message.edit_text(
@@ -1402,9 +1462,9 @@ async def toggle_bio(callback: CallbackQuery, state: FSMContext):
     detect_gender = data.get("detect_gender", False)
     link = data.get("link", "—")
     is_user_session = data.get("is_user_session", False)
-    
+
     await state.update_data(parse_bio=parse_bio)
-    
+
     await callback.message.edit_text(
         _get_settings_text(link, is_user_session, parse_bio),
         reply_markup=keyboards.get_parsing_options_menu(parse_bio, detect_gender),
@@ -1422,9 +1482,9 @@ async def toggle_gender(callback: CallbackQuery, state: FSMContext):
     detect_gender = not data.get("detect_gender", False)
     link = data.get("link", "—")
     is_user_session = data.get("is_user_session", False)
-    
+
     await state.update_data(detect_gender=detect_gender)
-    
+
     await callback.message.edit_text(
         _get_settings_text(link, is_user_session, parse_bio),
         reply_markup=keyboards.get_parsing_options_menu(parse_bio, detect_gender),
@@ -1438,7 +1498,7 @@ async def toggle_gender(callback: CallbackQuery, state: FSMContext):
 async def process_link_input(message: Message, state: FSMContext):
     """ШАГ 3: Получение ссылки -> переход к настройкам"""
     link = message.text.strip()
-    
+
     # Базовая валидация ссылки
     if not link.startswith(("https://t.me/", "http://t.me/", "@", "t.me/")):
         await message.answer(
@@ -1450,15 +1510,15 @@ async def process_link_input(message: Message, state: FSMContext):
             parse_mode="HTML"
         )
         return
-    
+
     # Сохраняем ссылку
     await state.update_data(link=link)
-    
+
     data = await state.get_data()
     is_user_session = data.get("is_user_session", False)
     parse_bio = data.get("parse_bio", False)
     detect_gender = data.get("detect_gender", False)
-    
+
     # Информация о сессии
     if is_user_session:
         session_info = f"{premium.tg('success')} Используется ваш аккаунт"
@@ -1483,7 +1543,7 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
     """Запуск парсинга после подтверждения настроек"""
     user_id = callback.from_user.id
     data = await state.get_data()
-    
+
     link = data.get("link")
     if not link:
         await callback.message.edit_text(
@@ -1494,7 +1554,7 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
         await state.clear()
         await callback.answer()
         return
-    
+
     # Guard: не запускаем второй параллельный парсинг для того же пользователя
     if user_id in _active_parsings:
         await callback.answer(
@@ -1526,7 +1586,10 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
             "Ваш запустится автоматически, как только освободится."
         )
     else:
-        prep_text = f"{premium.tg('rocket')} <b><u>Начинаем парсинг...</u></b>\n\n{premium.tg('settings')} Подготовка..."
+        prep_text = (
+            f"{premium.tg('rocket')} <b><u>Начинаем парсинг...</u></b>\n\n"
+            f"{premium.tg('settings')} Подготовка..."
+        )
     progress_msg = await callback.message.edit_text(prep_text, parse_mode="HTML")
     await callback.answer()
 
@@ -1534,11 +1597,11 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
     last_update_time = [0.0]
     last_text = [""]
 
-    async def progress_callback(scanned, total, users_found, status: str = None):
+    async def progress_callback(scanned, total, users_found, status: str | None = None):
         current_time = time.time()
         if current_time - last_update_time[0] < PROGRESS_UPDATE_INTERVAL:
             return
-        
+
         status_line = f"\n\n{premium.tg('danger')} {status}" if status else ""
         new_text = (
             f"{premium.tg('rocket')} <b><u>Парсинг в процессе...</u></b>\n\n"
@@ -1547,10 +1610,10 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
             f"{status_line}\n\n"
             f"{premium.tg('settings')} <i>Пожалуйста, подождите...</i>"
         )
-        
+
         if new_text == last_text[0]:
             return
-        
+
         try:
             await progress_msg.edit_text(new_text, parse_mode="HTML")
             last_update_time[0] = current_time
@@ -1589,13 +1652,13 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
         else:
             # Парсинг чата - проверяем режим (members/active)
             chat_mode = data.get("chat_mode", "active")
-            
+
             if chat_mode == "members":
                 # Парсинг участников (GetParticipantsRequest)
                 result = await telethon_core.parse_chat_participants(
                     session_name=session_name,
                     chat_link=link,
-                    max_users=200,
+                    max_users=config.MAX_POSTS_LIMIT,
                     parse_bio=parse_bio,
                     detect_gender=detect_gender,
                     progress_callback=progress_callback
@@ -1614,7 +1677,7 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
         # Проверка на ошибки
         if result.errors:
             error_text = "\n".join(result.errors)
-            
+
             # Проверяем на скрытых участников
             if "HIDDEN_MEMBERS" in error_text:
                 await progress_msg.edit_text(
@@ -1630,10 +1693,10 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
                 # Сохраняем ссылку для повторного парсинга
                 await state.update_data(link=link, chat_mode="active")
                 return
-            
+
             # Проверяем на типичные ошибки и даём понятные советы
             is_user_session = data.get("is_user_session", False)
-            
+
             if "not part of" in error_text or "Join the group" in error_text or "ChannelPrivate" in error_text:
                 if is_user_session:
                     # У пользователя есть аккаунт, но он не состоит в чате
@@ -1720,7 +1783,8 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
         # TXT
         await callback.message.answer_document(
             FSInputFile(txt_path),
-            caption=f"{premium.tg('list')} <b><u>Список юзернеймов</u></b>\n\n<i>{premium.tg('premium')} Админы в самом верху файла!</i>",
+            caption=f"{premium.tg('list')} <b><u>Список юзернеймов</u></b>\n\n"
+                    f"<i>{premium.tg('premium')} Админы в самом верху файла!</i>",
             parse_mode="HTML"
         )
 
@@ -1734,7 +1798,7 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
             f"{premium.tg('settings')} Время: <b>{round(result.parsing_time, 2)}</b> сек</blockquote>",
             parse_mode="HTML"
         )
-        
+
         # Отправляем главное меню отдельным сообщением
         await callback.message.answer(
             f"{premium.tg('back')} <b><u>Главное меню</u></b>\n\n"
@@ -1748,10 +1812,10 @@ async def start_parsing(callback: CallbackQuery, state: FSMContext):
             excel_path.unlink()
             txt_path.unlink()
         except Exception:
-            pass
+            logger.debug("Non-critical operation failed (ignored)", exc_info=True)
 
     except Exception as e:
-        logger.error(f"Parsing error: {e}", exc_info=True)
+        logger.exception("Parsing error:")
         await progress_msg.edit_text(
             f"{premium.tg('danger')} <b>Ошибка:</b> {html.escape(str(e))}",
             reply_markup=keyboards.get_main_menu(),
@@ -1782,7 +1846,7 @@ async def cancel_action(callback: CallbackQuery, state: FSMContext):
         try:
             await callback.message.delete()
         except Exception:
-            pass
+            logger.debug("Non-critical operation failed (ignored)", exc_info=True)
         await callback.message.answer(
             text,
             reply_markup=keyboards.get_main_menu()

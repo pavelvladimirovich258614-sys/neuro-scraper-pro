@@ -1,0 +1,40 @@
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+exclude = [".venv", "sessions", "exports", "backups"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "SIM",  # simplify
+    "RUF",  # ruff-specific
+    "G",    # logging format
+    "DTZ",  # datetime usage
+]
+ignore = [
+    # Intentional boundary catch-alls in handlers/telethon core:
+    # every path logs (or surfaces) the error; narrowing each would add churn without safety.
+    "BLE001",
+    # Naive datetime.now() is intentional: server runs UTC, uses are elapsed-time
+    # deltas (tz-independent), filename stamps and DB strings that already exist naive.
+    "DTZ005",
+    # Nested `async with` around SQL cursors is idiomatic aiosqlite (long bodies).
+    "SIM117",
+    # Russian-language bot: Cyrillic lookalikes in strings/comments/docstrings are
+    # intentional content, not homoglyph attacks.
+    "RUF001", "RUF002", "RUF003",
+    # f-strings in log calls are the established style of this codebase.
+    "G004",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests: asserts allowed to be plain; unused unpacked fixtures tolerated.
+"tests/*" = ["S101", "RUF059"]
+
+[tool.pytest.ini_options]
+# legacy config lives in pytest.ini; nothing duplicated here on purpose.

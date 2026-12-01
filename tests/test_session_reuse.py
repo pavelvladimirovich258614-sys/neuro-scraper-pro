@@ -5,12 +5,9 @@
 сессии ("database is locked" при повторных парсингах).
 """
 
-import asyncio
 import sys
 
 import pytest
-
-from services.telethon_core import telethon_core
 
 
 class FakeClient:
@@ -56,7 +53,6 @@ async def test_get_client_reuses_cached_client(fresh_core):
         core.clients[session_name] = fake
         return fake
 
-    import services.telethon_core as tc_mod
     monkey = pytest.MonkeyPatch()
     monkey.setattr(core, "create_client", fake_create)
     try:
@@ -71,14 +67,14 @@ async def test_get_client_reuses_cached_client(fresh_core):
 
 @pytest.mark.asyncio
 async def test_get_client_returns_none_for_missing_session(fresh_core):
-    core, tmp = fresh_core
+    core, _tmp = fresh_core
     assert await core.get_client("no_such_session") is None
 
 
 @pytest.mark.asyncio
 async def test_create_client_disconnects_replaced_client(fresh_core):
     """create_client гасит заменяемого клиента (нет двух живых на одном файле)."""
-    core, tmp = fresh_core
+    core, _tmp = fresh_core
     old = FakeClient()
     core.clients["system_session"] = old
 
@@ -150,6 +146,7 @@ async def test_abort_qr_login_cleans_up(fresh_core):
 def test_finish_qr_login_status_codes_contract():
     """Контракт статусов finish_qr_login задокументирован и стабилен."""
     import inspect
+
     from services.telethon_core import TelethonCore
 
     src = inspect.getsource(TelethonCore.finish_qr_login)

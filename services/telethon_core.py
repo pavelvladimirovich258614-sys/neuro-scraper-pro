@@ -6,38 +6,41 @@ Handles all Telegram parsing operations using Telethon MTProto client
 import asyncio
 import logging
 import random
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Optional, Dict, List, Any, Tuple, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from aiolimiter import AsyncLimiter
 from telethon import TelegramClient, errors, functions, types
-from telethon.tl.types import User, Channel, Chat, Message
 from telethon.errors import (
-    FloodWaitError,
-    PhoneCodeInvalidError,
-    PhoneCodeExpiredError,
-    PhoneNumberInvalidError,
-    SessionPasswordNeededError,
-    PasswordHashInvalidError,
     AuthKeyUnregisteredError,
-    UserDeactivatedError,
-    UserAlreadyParticipantError,
+    ChannelPrivateError,
+    FloodWaitError,
     InviteHashExpiredError,
     InviteHashInvalidError,
-    ChannelPrivateError,
+    PasswordHashInvalidError,
+    PhoneCodeExpiredError,
+    PhoneCodeInvalidError,
+    PhoneNumberInvalidError,
+    SessionPasswordNeededError,
+    UserAlreadyParticipantError,
     UserBannedInChannelError,
-    ChatAdminRequiredError
+    UserDeactivatedError,
 )
 from telethon.errors.rpcerrorlist import AuthKeyError
-from telethon.tl.functions.messages import ImportChatInviteRequest, GetDialogsRequest
-from telethon.tl.functions.channels import JoinChannelRequest, GetParticipantsRequest
+from telethon.tl.functions.channels import JoinChannelRequest
+from telethon.tl.functions.messages import ImportChatInviteRequest
 from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import (
-    ChannelParticipantsSearch,
-    InputPeerEmpty,
-    DialogFilter,
-    PeerChannel
+    Chat,
+    PeerChannel,
+    User,
+)
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
 )
 
 import config
@@ -54,38 +57,38 @@ MAX_RECONNECT_ATTEMPTS = config.MAX_RECONNECT_ATTEMPTS
 class ParsedUser:
     """Структура распарсенного пользователя"""
     user_id: int
-    username: Optional[str] = None
-    first_name: Optional[str] = None
-    last_name: Optional[str] = None
-    last_activity: Optional[datetime] = None
+    username: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    last_activity: datetime | None = None
     message_count: int = 0
     is_bot: bool = False
     is_admin: bool = False
-    phone: Optional[str] = None
+    phone: str | None = None
     # Новые поля для Advanced Features
-    bio: Optional[str] = None
-    gender: Optional[str] = None  # 'M', 'F', 'неизвестно'
+    bio: str | None = None
+    gender: str | None = None  # 'M', 'F', 'неизвестно'
     is_premium: bool = False
 
 
 @dataclass
 class ParsingResult:
     """Результат парсинга"""
-    users: List[ParsedUser] = field(default_factory=list)
-    admins: List[ParsedUser] = field(default_factory=list)
-    raw_messages: List[Dict[str, Any]] = field(default_factory=list)
-    target_title: Optional[str] = None
+    users: list[ParsedUser] = field(default_factory=list)
+    admins: list[ParsedUser] = field(default_factory=list)
+    raw_messages: list[dict[str, Any]] = field(default_factory=list)
+    target_title: str | None = None
     total_messages_scanned: int = 0
     parsing_time: float = 0.0
-    errors: List[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
 
 class TelethonCore:
     """Ядро для работы с Telethon и парсинга"""
 
     def __init__(self):
-        self.clients: Dict[str, TelegramClient] = {}
-        self.active_sessions: Dict[str, bool] = {}
+        self.clients: dict[str, TelegramClient] = {}
+        self.active_sessions: dict[str, bool] = {}
         # Сессии, находящиеся в процессе QR-авторизации: клиент подключён и
         # держит файл, а сессия ещё не авторизована. Парсинг по ним выбирать
         # нельзя (get_smart_session их пропускает) — иначе конфликт блокировки
@@ -96,7 +99,15 @@ class TelethonCore:
         # системной сессии, которую используют все пользователи без своего
         # аккаунта — иначе параллельные парсинги рвут друг другу соединение
         # и ловят "database is locked" на самом файле сессии.
-        self._session_locks: Dict[str, asyncio.Lock] = {}
+        self._session_locks: dict[str, asyncio.Lock] = {}
+        # Rate limiter для bio-запросов (GetFullUserRequest): не более
+        # config.BIO_REQUESTS_PER_MINUTE запросов в минуту на весь процесс —
+        # защита аккаунта от FloodWait/бана при массовым сборе био.
+        self._bio_limiter = AsyncLimiter(config.BIO_REQUESTS_PER_MINUTE, 60)
+        # Мемо ID владельца сессии (для _get_own_ids): ключ — имя файла сессии.
+        # get_me() в Telethon не имеет cached-режима, а дёргать API на каждое
+        # сообщение нельзя — резолвим один раз на клиента за жизнь процесса.
+        self._own_ids_memo: dict[str, set[int]] = {}
 
     def _get_session_lock(self, session_name: str) -> asyncio.Lock:
         """Получить (или создать) блокировку для конкретной сессии."""
@@ -144,20 +155,20 @@ class TelethonCore:
         async with self._get_session_lock(session_name):
             return await self._get_user_dialogs(session_name, *args, **kwargs)
 
-    def get_smart_session(self, user_id: int) -> Tuple[str, bool]:
+    def get_smart_session(self, user_id: int) -> tuple[str, bool]:
         """
         Умный выбор сессии: приоритет пользовательской над системной.
-        
+
         Returns: (session_name, is_user_session)
         - session_name: имя сессии для использования
         - is_user_session: True если это пользовательская сессия
         """
         sessions_dir = config.SESSIONS_DIR
         user_prefix = f"user_{user_id}_"
-        
+
         logger.debug(f"[SmartSession] Looking for sessions with prefix: {user_prefix}")
         logger.debug(f"[SmartSession] Sessions dir: {sessions_dir}")
-        
+
         # Ищем сессию пользователя в папке sessions, пропуская те, что сейчас
         # заняты QR-авторизацией (файл заблокирован подключённым клиентом)
         for session_file in sessions_dir.glob(f"{user_prefix}*.session"):
@@ -167,7 +178,7 @@ class TelethonCore:
                 continue
             logger.debug(f"[SmartSession] ✅ Found USER session: {session_name}")
             return session_name, True
-        
+
         # Пользовательской сессии нет - используем системную
         logger.debug(f"[SmartSession] ⚠️ No user session for {user_id}, using SYSTEM session")
         return config.SYSTEM_SESSION_NAME, False
@@ -175,7 +186,7 @@ class TelethonCore:
     async def create_client(
         self,
         session_name: str,
-        phone: Optional[str] = None
+        phone: str | None = None
     ) -> TelegramClient:
         """Создать и инициализировать клиента Telethon"""
         # Если под этим именем уже есть клиент — гасим его: два экземпляра на
@@ -185,7 +196,7 @@ class TelethonCore:
             try:
                 await old.disconnect()
             except Exception:
-                pass
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)
 
         session_path = config.SESSIONS_DIR / f"{session_name}.session"
 
@@ -204,7 +215,7 @@ class TelethonCore:
         self.clients[session_name] = client
         return client
 
-    async def send_code(self, phone: str, session_name: str) -> Tuple[bool, str, Any]:
+    async def send_code(self, phone: str, session_name: str) -> tuple[bool, str, Any]:
         """
         Отправить код авторизации на номер телефона
         Returns: (success, message, phone_code_hash)
@@ -235,8 +246,8 @@ class TelethonCore:
             wait_time = e.seconds
             return False, f"Слишком много попыток. Подождите {wait_time} секунд", None
         except Exception as e:
-            logger.error(f"Error sending code: {e}")
-            return False, f"Ошибка отправки кода: {str(e)}", None
+            logger.exception("Error sending code:")
+            return False, f"Ошибка отправки кода: {e!s}", None
 
     async def sign_in(
         self,
@@ -244,8 +255,8 @@ class TelethonCore:
         code: str,
         phone_code_hash: str,
         session_name: str,
-        password: Optional[str] = None
-    ) -> Tuple[bool, str]:
+        password: str | None = None
+    ) -> tuple[bool, str]:
         """
         Авторизация с кодом (и опционально с паролем 2FA)
         Returns: (success, message)
@@ -262,7 +273,7 @@ class TelethonCore:
                     try:
                         logger.info(f"[SignIn] Reconnecting client (attempt {attempt + 1})...")
                         await client.connect()
-                        logger.info(f"[SignIn] Client reconnected successfully")
+                        logger.info("[SignIn] Client reconnected successfully")
                         break
                     except Exception as e:
                         logger.error(f"[SignIn] Failed to reconnect (attempt {attempt + 1}): {e}")
@@ -276,7 +287,7 @@ class TelethonCore:
             if password:
                 # КРИТИЧНО: Повторная проверка соединения перед 2FA
                 if not client.is_connected():
-                    logger.info(f"[SignIn 2FA] Client disconnected, reconnecting...")
+                    logger.info("[SignIn 2FA] Client disconnected, reconnecting...")
                     await client.connect()
 
                 try:
@@ -313,9 +324,9 @@ class TelethonCore:
             return False, f"Слишком много попыток. Подождите {e.seconds} секунд"
         except Exception as e:
             logger.error(f"Error signing in: {e}")
-            return False, f"Ошибка авторизации: {str(e)}"
+            return False, f"Ошибка авторизации: {e!s}"
 
-    async def start_qr_login(self, session_name: str) -> Tuple[bool, Optional[Any], str]:
+    async def start_qr_login(self, session_name: str) -> tuple[bool, Any | None, str]:
         """
         Начать QR-авторизацию (аналог «Настройки → Устройства → Связать устройство»).
 
@@ -347,7 +358,7 @@ class TelethonCore:
         except Exception as e:
             logger.error(f"QR login start error for {session_name}: {e}")
             await self.abort_qr_login(session_name)
-            return False, None, f"Ошибка запуска QR-авторизации: {str(e)}"
+            return False, None, f"Ошибка запуска QR-авторизации: {e!s}"
 
     async def abort_qr_login(self, session_name: str) -> None:
         """Вычистить клиента и файл незавершённой QR-авторизации."""
@@ -357,15 +368,15 @@ class TelethonCore:
             try:
                 await client.disconnect()
             except Exception:
-                pass
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)
         await self.delete_session(session_name)
 
     async def finish_qr_login(
         self,
         session_name: str,
         qr: Any,
-        timeout: Optional[float] = None
-    ) -> Tuple[bool, str, Optional[str]]:
+        timeout: float | None = None
+    ) -> tuple[bool, str, str | None]:
         """
         Дождаться сканирования QR и завершить авторизацию.
 
@@ -385,8 +396,8 @@ class TelethonCore:
         его. Финальная чистка (abort_qr_login) на стороне вызывающего кода.
         """
         try:
-            user = await qr.wait(timeout=timeout)
-        except asyncio.TimeoutError:
+            await qr.wait(timeout=timeout)
+        except TimeoutError:
             return False, "TIMEOUT", None
         except Exception as e:
             logger.error(f"QR wait error for {session_name}: {e}")
@@ -410,14 +421,14 @@ class TelethonCore:
             try:
                 await client.disconnect()
             except Exception:
-                pass
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)
 
         return True, "OK", phone
 
-    async def get_client(self, session_name: str) -> Optional[TelegramClient]:
+    async def get_client(self, session_name: str) -> TelegramClient | None:
         """Получить активного клиента по имени сессии с автоматическим переподключением"""
         session_path = config.SESSIONS_DIR / f"{session_name}.session"
-        
+
         logger.debug(f"[GetClient] Requesting client for session: {session_name}")
         logger.debug(f"[GetClient] Session path: {session_path}")
         logger.debug(f"[GetClient] Session exists: {session_path.exists()}")
@@ -433,52 +444,54 @@ class TelethonCore:
             client = await self.create_client(session_name)
             logger.debug(f"[GetClient] Client created for: {session_name}")
 
-        for attempt in range(MAX_RECONNECT_ATTEMPTS):
-            try:
-                if not client.is_connected():
-                    await client.connect()
+        try:
+            async for attempt in AsyncRetrying(
+                stop=stop_after_attempt(MAX_RECONNECT_ATTEMPTS),
+                wait=wait_exponential(multiplier=1, min=1, max=4),
+                retry=retry_if_exception_type((OSError, ConnectionError)),
+                reraise=True,
+            ):
+                with attempt:
+                    if not client.is_connected():
+                        await client.connect()
+        except (OSError, ConnectionError) as e:
+            logger.error(f"Failed to connect {session_name} after retries: {e}")
+            return None
+        except (AuthKeyUnregisteredError, UserDeactivatedError, AuthKeyError) as e:
+            logger.error(f"Session invalidated: {e}")
+            await client.disconnect()
+            return None
 
-                if not await client.is_user_authorized():
-                    logger.error(f"Session not authorized: {session_name}")
-                    await client.disconnect()
-                    return None
+        if not await client.is_user_authorized():
+            logger.error(f"Session not authorized: {session_name}")
+            await client.disconnect()
+            return None
 
-                return client
+        return client
 
-            except (OSError, ConnectionError) as e:
-                logger.warning(f"Connection failed (attempt {attempt + 1}/{MAX_RECONNECT_ATTEMPTS}): {e}")
-                await asyncio.sleep(2 ** attempt)  # Exponential backoff: 1, 2, 4 sec
-                continue
-            except (AuthKeyUnregisteredError, UserDeactivatedError, AuthKeyError) as e:
-                logger.error(f"Session invalidated: {e}")
-                await client.disconnect()
-                return None
-            except Exception as e:
-                logger.error(f"Error getting client: {e}")
-                if client:
-                    await client.disconnect()
-                return None
-
-        logger.error(f"Failed to connect after {MAX_RECONNECT_ATTEMPTS} attempts")
-        return None
-    
     async def ensure_connected(self, client: TelegramClient) -> bool:
-        """Проверить и восстановить соединение если нужно"""
-        for attempt in range(MAX_RECONNECT_ATTEMPTS):
-            try:
-                if client.is_connected():
-                    return True
-                await client.connect()
-                return True
-            except (OSError, ConnectionError) as e:
-                logger.warning(f"Reconnect attempt {attempt + 1}: {e}")
-                await asyncio.sleep(2 ** attempt)
-        return False
+        """Проверить и восстановить соединение если нужно (tenacity backoff)"""
+        if client.is_connected():
+            return True
+        try:
+            async for attempt in AsyncRetrying(
+                stop=stop_after_attempt(MAX_RECONNECT_ATTEMPTS),
+                wait=wait_exponential(multiplier=1, min=1, max=4),
+                retry=retry_if_exception_type((OSError, ConnectionError)),
+                reraise=True,
+            ):
+                with attempt:
+                    if not client.is_connected():
+                        await client.connect()
+            return True
+        except (OSError, ConnectionError) as e:
+            logger.error(f"Reconnect failed after retries: {e}")
+            return False
 
-    async def get_client_with_fallback(self, session_name: str) -> Tuple[Optional[TelegramClient], str]:
+    async def get_client_with_fallback(self, session_name: str) -> tuple[TelegramClient | None, str]:
         """
         Получить клиента с fallback на системную сессию.
-        
+
         Returns: (client, actual_session_name)
         - Если user session не авторизована, пробует system session
         """
@@ -487,16 +500,16 @@ class TelethonCore:
         if client:
             logger.debug(f"[Fallback] Using requested session: {session_name}")
             return client, session_name
-        
+
         # Fallback на системную сессию
         if session_name != config.SYSTEM_SESSION_NAME:
             logger.warning(f"[Fallback] Session {session_name} failed, trying SYSTEM session")
             client = await self.get_client(config.SYSTEM_SESSION_NAME)
             if client:
-                logger.debug(f"[Fallback] Using SYSTEM session as fallback")
+                logger.debug("[Fallback] Using SYSTEM session as fallback")
                 return client, config.SYSTEM_SESSION_NAME
-        
-        logger.error(f"[Fallback] All sessions failed!")
+
+        logger.error("[Fallback] All sessions failed!")
         return None, session_name
 
     async def _resolve_private_channel(self, client: TelegramClient, channel_id: int):
@@ -536,7 +549,7 @@ class TelethonCore:
         self,
         session_name: str,
         channel_link: str,
-        time_filter_days: Optional[int] = None,
+        time_filter_days: int | None = None,
         max_posts: int = 50,
         parse_bio: bool = False,
         detect_gender: bool = False,
@@ -550,21 +563,21 @@ class TelethonCore:
         start_time = datetime.now()
 
         try:
-            client, actual_session = await self.get_client_with_fallback(session_name)
+            client, _ = await self.get_client_with_fallback(session_name)
             if not client:
                 result.errors.append("Не удалось подключиться. Переподключите аккаунт.")
                 return result
 
             # Circuit breaker для необязательного bio действует только в рамках
             # этого парсинга, а не навсегда для переиспользуемого клиента.
-            setattr(client, "_bio_disabled_flood", False)
+            client._bio_disabled_flood = False
 
             # Получаем канал
             try:
                 entity = await client.get_entity(channel_link)
                 result.target_title = getattr(entity, 'title', channel_link)
             except Exception as e:
-                result.errors.append(f"Не удалось найти канал: {str(e)}")
+                result.errors.append(f"Не удалось найти канал: {e!s}")
                 return result
 
             logger.info(f"Parsing channel: {result.target_title}")
@@ -572,10 +585,10 @@ class TelethonCore:
             # Время фильтра
             cutoff_date = None
             if time_filter_days:
-                cutoff_date = datetime.now(timezone.utc) - timedelta(days=time_filter_days)
+                cutoff_date = datetime.now(UTC) - timedelta(days=time_filter_days)
 
-            users_dict: Dict[int, ParsedUser] = {}
-            admins_dict: Dict[int, ParsedUser] = {}
+            users_dict: dict[int, ParsedUser] = {}
+            admins_dict: dict[int, ParsedUser] = {}
             posts_scanned = 0
 
             # Получаем администраторов канала
@@ -627,6 +640,7 @@ class TelethonCore:
 
                             if comment.sender:
                                 user = await self._process_user(
+                                    client,
                                     comment.sender,
                                     comment.date,
                                     users_dict
@@ -653,7 +667,10 @@ class TelethonCore:
                                         "username": user.username,
                                         "text": comment.text[:200] if comment.text else "",
                                         "date": comment.date.isoformat(),
-                                        "message_link": f"https://t.me/{entity.username}/{message.id}?thread={comment.id}" if hasattr(entity, 'username') and entity.username else ""
+                                        "message_link": (
+                                            f"https://t.me/{entity.username}/{message.id}?thread={comment.id}"
+                                            if getattr(entity, "username", None) else ""
+                                        )
                                     })
 
                             # БАТЧИНГ: пауза только после каждых N комментариев
@@ -694,7 +711,10 @@ class TelethonCore:
             result.admins = list(admins_dict.values())
             result.total_messages_scanned = posts_scanned
 
-            logger.info(f"Parsing completed. Scanned {posts_scanned} posts, found {len(result.users)} users, {len(result.admins)} admins")
+            logger.info(
+                f"Parsing completed. Scanned {posts_scanned} posts, "
+                f"found {len(result.users)} users, {len(result.admins)} admins"
+            )
 
         except FloodWaitError as e:
             # FloodWait на уровне канала - ждём и продолжаем с сохранённым прогрессом
@@ -710,13 +730,11 @@ class TelethonCore:
                 result.errors.append(error_msg)
                 logger.warning(error_msg)
         except Exception as e:
-            error_msg = f"Ошибка парсинга: {str(e)}"
+            error_msg = f"Ошибка парсинга: {e!s}"
             result.errors.append(error_msg)
-            logger.error(error_msg, exc_info=True)
+            logger.error(error_msg)
         finally:
-            if client:
-                await client.disconnect()
-
+            # Клиент остаётся подключённым в кэше (переиспользование).
             result.parsing_time = (datetime.now() - start_time).total_seconds()
 
         return result
@@ -725,7 +743,7 @@ class TelethonCore:
         self,
         session_name: str,
         post_link: str,
-        time_filter_days: Optional[int] = None,  # ИГНОРИРУЕТСЯ для single post
+        time_filter_days: int | None = None,  # ИГНОРИРУЕТСЯ для single post
         parse_bio: bool = False,
         detect_gender: bool = False,
         progress_callback=None
@@ -745,7 +763,7 @@ class TelethonCore:
         start_time = datetime.now()
 
         try:
-            client, actual_session = await self.get_client_with_fallback(session_name)
+            client, _ = await self.get_client_with_fallback(session_name)
             if not client:
                 result.errors.append("Не удалось подключиться. Переподключите аккаунт.")
                 return result
@@ -755,7 +773,7 @@ class TelethonCore:
                 try:
                     link_info = parse_post_link(post_link)
                 except ValueError as ve:
-                    result.errors.append(f"Неверный формат ссылки: {str(ve)}")
+                    result.errors.append(f"Неверный формат ссылки: {ve!s}")
                     return result
 
                 message_id = link_info.message_id
@@ -787,21 +805,20 @@ class TelethonCore:
                 logger.info(f"[SinglePost] Message found: {message.id}, replies: {message.replies}")
 
             except ValueError as ve:
-                result.errors.append(f"Неверный формат ID в ссылке: {str(ve)}")
+                result.errors.append(f"Неверный формат ID в ссылке: {ve!s}")
                 return result
             except Exception as e:
-                result.errors.append(f"Не удалось получить пост: {str(e)}")
-                logger.error(f"[SinglePost] Error getting post: {e}")
+                result.errors.append(f"Не удалось получить пост: {e!s}")
+                logger.exception("[SinglePost] Error getting post:")
                 return result
 
             logger.info(f"Parsing single post from: {result.target_title} (msg ID: {message_id})")
 
             # ВАЖНО: Для режима single post ИГНОРИРУЕМ фильтр даты!
-            # Мы парсим ВСЕ комментарии к конкретному посту
-            cutoff_date = None  # Всегда None для single post
+            # Мы парсим ВСЕ комментарии к конкретному посту (cutoff_date всегда None)
 
-            users_dict: Dict[int, ParsedUser] = {}
-            admins_dict: Dict[int, ParsedUser] = {}
+            users_dict: dict[int, ParsedUser] = {}
+            admins_dict: dict[int, ParsedUser] = {}
             comments_scanned = 0
 
             # Получаем администраторов канала
@@ -832,6 +849,7 @@ class TelethonCore:
 
                         if comment.sender:
                             user = await self._process_user(
+                                client,
                                 comment.sender,
                                 comment.date,
                                 users_dict
@@ -853,7 +871,10 @@ class TelethonCore:
                                     "username": user.username,
                                     "text": comment.text[:200] if comment.text else "",
                                     "date": comment.date.isoformat(),
-                                    "message_link": f"https://t.me/{entity.username}/{message.id}?thread={comment.id}" if hasattr(entity, 'username') and entity.username else ""
+                                    "message_link": (
+                                        f"https://t.me/{entity.username}/{message.id}?thread={comment.id}"
+                                        if getattr(entity, "username", None) else ""
+                                    )
                                 })
 
                         # БАТЧИНГ: пауза только после каждых N сообщений
@@ -869,7 +890,7 @@ class TelethonCore:
                     result.errors.append("Неверный ID сообщения")
                     logger.warning(f"Invalid message ID for replies: {message.id}")
                 except Exception as e:
-                    error_msg = f"Ошибка при сборе комментариев: {str(e)}"
+                    error_msg = f"Ошибка при сборе комментариев: {e!s}"
                     result.errors.append(error_msg)
                     logger.error(error_msg)
             else:
@@ -887,13 +908,11 @@ class TelethonCore:
             result.errors.append(error_msg)
             logger.warning(error_msg)
         except Exception as e:
-            error_msg = f"Ошибка парсинга: {str(e)}"
+            error_msg = f"Ошибка парсинга: {e!s}"
             result.errors.append(error_msg)
-            logger.error(error_msg, exc_info=True)
+            logger.error(error_msg)
         finally:
-            if client:
-                await client.disconnect()
-
+            # Клиент остаётся подключённым в кэше (переиспользование).
             result.parsing_time = (datetime.now() - start_time).total_seconds()
 
         return result
@@ -902,7 +921,7 @@ class TelethonCore:
         self,
         session_name: str,
         chat_link: str,
-        time_filter_days: Optional[int] = None,
+        time_filter_days: int | None = None,
         max_messages: int = 1000,
         parse_bio: bool = False,
         detect_gender: bool = False,
@@ -916,7 +935,7 @@ class TelethonCore:
         start_time = datetime.now()
 
         try:
-            client, actual_session = await self.get_client_with_fallback(session_name)
+            client, _ = await self.get_client_with_fallback(session_name)
             if not client:
                 result.errors.append("Не удалось подключиться. Переподключите аккаунт.")
                 return result
@@ -926,7 +945,7 @@ class TelethonCore:
                 entity = await client.get_entity(chat_link)
                 result.target_title = getattr(entity, 'title', chat_link)
             except Exception as e:
-                result.errors.append(f"Не удалось найти чат: {str(e)}")
+                result.errors.append(f"Не удалось найти чат: {e!s}")
                 return result
 
             logger.info(f"Parsing chat: {result.target_title}")
@@ -934,10 +953,10 @@ class TelethonCore:
             # Время фильтра
             cutoff_date = None
             if time_filter_days:
-                cutoff_date = datetime.now(timezone.utc) - timedelta(days=time_filter_days)
+                cutoff_date = datetime.now(UTC) - timedelta(days=time_filter_days)
 
-            users_dict: Dict[int, ParsedUser] = {}
-            admins_dict: Dict[int, ParsedUser] = {}
+            users_dict: dict[int, ParsedUser] = {}
+            admins_dict: dict[int, ParsedUser] = {}
             messages_scanned = 0
 
             # Получаем администраторов
@@ -965,6 +984,7 @@ class TelethonCore:
 
                 if message.sender:
                     user = await self._process_user(
+                        client,
                         message.sender,
                         message.date,
                         users_dict
@@ -986,7 +1006,10 @@ class TelethonCore:
                             "username": user.username,
                             "text": message.text[:200] if message.text else "",
                             "date": message.date.isoformat(),
-                            "message_link": f"https://t.me/c/{str(entity.id)[4:]}/{message.id}" if hasattr(entity, 'id') else ""
+                            "message_link": (
+                                f"https://t.me/c/{str(entity.id)[4:]}/{message.id}"
+                                if getattr(entity, "id", None) else ""
+                            )
                         })
 
                 # Прогресс callback каждые 20 сообщений
@@ -1010,23 +1033,59 @@ class TelethonCore:
             result.errors.append(error_msg)
             logger.warning(error_msg)
         except Exception as e:
-            error_msg = f"Ошибка парсинга: {str(e)}"
+            error_msg = f"Ошибка парсинга: {e!s}"
             result.errors.append(error_msg)
-            logger.error(error_msg, exc_info=True)
+            logger.exception(error_msg)
         finally:
-            if client:
-                await client.disconnect()
-
+            # Клиент остаётся подключённым в кэше (переиспользование).
             result.parsing_time = (datetime.now() - start_time).total_seconds()
 
         return result
 
+    def _status_to_datetime(self, status) -> datetime | None:
+        """Примерная дата последней активности из UserStatus участника."""
+        now = datetime.now(UTC)
+        try:
+            if isinstance(status, types.UserStatusOnline):
+                return status.was_online or now
+            if isinstance(status, types.UserStatusOffline):
+                return status.was_online
+            if isinstance(status, types.UserStatusRecently):
+                return now - timedelta(days=1)
+            if isinstance(status, types.UserStatusLastWeek):
+                return now - timedelta(days=7)
+            if isinstance(status, types.UserStatusLastMonth):
+                return now - timedelta(days=30)
+        except Exception:
+            logger.debug("Non-critical operation failed (ignored)", exc_info=True)
+        return None
+
+    async def _get_own_ids(self, client: TelegramClient) -> set[int]:
+        """
+        ID, которые не должны попадать в выборку:
+        админ бота и сам аккаунт сессии (иначе парсер парсит сам себя).
+        Резолвится один раз на сессию и мемоизируется по имени файла сессии.
+        """
+        own_ids = {config.ADMIN_ID}
+        try:
+            key = getattr(client.session, "filename", None) or str(id(client))
+            cached = self._own_ids_memo.get(key)
+            if cached is None:
+                me = await client.get_me()
+                cached = {me.id} if me else set()
+                self._own_ids_memo[key] = cached
+            own_ids |= cached
+        except Exception:
+            logger.debug("Failed to resolve session owner", exc_info=True)
+        return own_ids
+
     async def _process_user(
         self,
+        client: TelegramClient,
         sender: User,
         message_date: datetime,
-        users_dict: Dict[int, ParsedUser]
-    ) -> Optional[ParsedUser]:
+        users_dict: dict[int, ParsedUser]
+    ) -> ParsedUser | None:
         """Обработка пользователя из сообщения"""
         if not isinstance(sender, User):
             return None
@@ -1035,8 +1094,8 @@ class TelethonCore:
         if sender.bot and sender.id != config.ADMIN_ID:
             return None
 
-        # Скрываем админа из результатов
-        if sender.id == config.ADMIN_ID:
+        # Скрываем админа бота и аккаунт сессии из результатов
+        if sender.id in await self._get_own_ids(client):
             return None
 
         user_id = sender.id
@@ -1068,7 +1127,7 @@ class TelethonCore:
         self,
         client: TelegramClient,
         channel
-    ) -> List[ParsedUser]:
+    ) -> list[ParsedUser]:
         """Получить список администраторов канала"""
         admins = []
         try:
@@ -1080,7 +1139,7 @@ class TelethonCore:
             for participant in participants:
                 if isinstance(participant, User) and not participant.bot:
                     # Скрываем админа
-                    if participant.id == config.ADMIN_ID:
+                    if participant.id in await self._get_own_ids(client):
                         continue
 
                     admin = ParsedUser(
@@ -1094,8 +1153,8 @@ class TelethonCore:
                     )
                     admins.append(admin)
 
-        except Exception as e:
-            logger.error(f"Error getting channel admins: {e}")
+        except Exception:
+            logger.exception("Error getting channel admins:")
 
         return admins
 
@@ -1103,7 +1162,7 @@ class TelethonCore:
         self,
         client: TelegramClient,
         chat
-    ) -> List[ParsedUser]:
+    ) -> list[ParsedUser]:
         """Получить список администраторов чата"""
         admins = []
         try:
@@ -1115,7 +1174,7 @@ class TelethonCore:
                         user = await client.get_entity(participant.user_id)
                         if isinstance(user, User) and not user.bot:
                             # Скрываем админа
-                            if user.id == config.ADMIN_ID:
+                            if user.id in await self._get_own_ids(client):
                                 continue
 
                             admin = ParsedUser(
@@ -1146,7 +1205,7 @@ class TelethonCore:
         base_delay = random.uniform(config.PARSING_DELAY_MIN, config.PARSING_DELAY_MAX)
         delay = base_delay * multiplier
         await asyncio.sleep(delay)
-    
+
     async def _adaptive_delay(self, requests_count: int):
         """
         Адаптивная задержка: увеличивается с количеством запросов.
@@ -1161,16 +1220,16 @@ class TelethonCore:
         self,
         session_name: str,
         chat_link: str
-    ) -> Tuple[bool, str, Optional[str]]:
+    ) -> tuple[bool, str, str | None]:
         """
         Вступить в группу/канал по ссылке.
-        
+
         Поддерживаемые форматы:
         - https://t.me/channel_name (публичный)
         - https://t.me/+ABC123xyz (приватная ссылка)
         - https://t.me/joinchat/ABC123xyz (старый формат)
         - @channel_name
-        
+
         Returns: (success, message, chat_title)
         """
         client = None
@@ -1178,10 +1237,10 @@ class TelethonCore:
             client = await self.get_client(session_name)
             if not client:
                 return False, "Не удалось подключиться к аккаунту", None
-            
+
             chat_link = chat_link.strip()
             chat_title = None
-            
+
             # Определяем тип ссылки
             if "/+" in chat_link or "/joinchat/" in chat_link:
                 # Приватная ссылка-приглашение
@@ -1190,24 +1249,24 @@ class TelethonCore:
                     invite_hash = chat_link.split("/+")[-1].split("?")[0].strip()
                 else:
                     invite_hash = chat_link.split("/joinchat/")[-1].split("?")[0].strip()
-                
+
                 logger.info(f"Joining private chat with hash: {invite_hash[:8]}...")
-                
+
                 try:
                     result = await client(ImportChatInviteRequest(invite_hash))
                     chat_title = getattr(result.chats[0], 'title', 'Чат')
                     logger.info(f"Successfully joined: {chat_title}")
-                    return True, f"Успешно вступили в чат!", chat_title
-                    
+                    return True, "Успешно вступили в чат!", chat_title
+
                 except UserAlreadyParticipantError:
                     # Уже состоим - получаем название
                     try:
                         entity = await client.get_entity(chat_link)
                         chat_title = getattr(entity, 'title', 'Чат')
                     except Exception:
-                        pass
+                        logger.debug("Non-critical operation failed (ignored)", exc_info=True)
                     return True, "Вы уже состоите в этом чате", chat_title
-                    
+
             else:
                 # Публичный канал/группа
                 if chat_link.startswith("@"):
@@ -1216,20 +1275,20 @@ class TelethonCore:
                     username = chat_link.split("t.me/")[-1].split("?")[0].split("/")[0].strip()
                 else:
                     username = chat_link
-                
+
                 logger.info(f"Joining public channel: @{username}")
-                
+
                 try:
                     entity = await client.get_entity(username)
                     chat_title = getattr(entity, 'title', username)
-                    
+
                     await client(JoinChannelRequest(entity))
                     logger.info(f"Successfully joined: {chat_title}")
-                    return True, f"Успешно вступили в канал!", chat_title
-                    
+                    return True, "Успешно вступили в канал!", chat_title
+
                 except UserAlreadyParticipantError:
                     return True, "Вы уже состоите в этом канале", chat_title
-                    
+
         except InviteHashExpiredError:
             return False, "Ссылка-приглашение устарела или недействительна", None
         except InviteHashInvalidError:
@@ -1243,11 +1302,11 @@ class TelethonCore:
         except Exception as e:
             error_str = str(e)
             logger.error(f"Error joining chat: {e}")
-            
+
             # Обработка запроса на вступление (канал требует одобрения)
             if "successfully requested to join" in error_str.lower():
                 return True, "✅ Заявка на вступление отправлена!\n\nОжидайте одобрения от администраторов.", chat_title
-            
+
             return False, f"Ошибка: {error_str}", None
         finally:
             if client:
@@ -1272,12 +1331,12 @@ class TelethonCore:
             return False
 
     # ===== НОВЫЕ МЕТОДЫ ДЛЯ ADVANCED FEATURES =====
-    
+
     async def _get_user_dialogs(
         self,
         session_name: str,
         limit: int = 20
-    ) -> Tuple[bool, str, List[Dict[str, Any]]]:
+    ) -> tuple[bool, str, list[dict[str, Any]]]:
         """
         Получить список диалогов (чатов/групп) пользователя.
         Для функции "Мои Чаты".
@@ -1285,12 +1344,12 @@ class TelethonCore:
         """
         client = None
         dialogs_list = []
-        
+
         try:
             client = await self.get_client(session_name)
             if not client:
                 return False, "Не удалось подключиться к аккаунту", []
-            
+
             # Получаем диалоги
             async for dialog in client.iter_dialogs(limit=limit):
                 # Фильтруем только группы и супергруппы
@@ -1302,22 +1361,46 @@ class TelethonCore:
                         "is_channel": dialog.is_channel,
                         "unread_count": dialog.unread_count
                     })
-            
+
             logger.info(f"Found {len(dialogs_list)} dialogs for session {session_name}")
             return True, "OK", dialogs_list
-            
+
         except Exception as e:
             logger.error(f"Error getting dialogs: {e}")
             return False, str(e), []
         finally:
             if client:
                 await client.disconnect()
-    
+
+    async def _resolve_entity(self, client: TelegramClient, ref: str | int):
+        """Получить entity по ссылке/@username/числовому ID.
+
+        Для числовых ID приватных чатов get_entity часто падает, если аккаунт
+        ещё не «видел» чат в текущей сессии — тогда прогреваем кэш диалогами.
+        """
+        if isinstance(ref, int) or (isinstance(ref, str) and ref.lstrip("-").isdigit()):
+            chat_id = int(ref)
+            try:
+                return await client.get_entity(chat_id)
+            except (ValueError, errors.ChannelInvalidError, errors.ChannelPrivateError):
+                pass
+            # Прогрев кэша диалогами и поиск по ID
+            try:
+                async for dialog in client.iter_dialogs():
+                    ent = dialog.entity
+                    if getattr(ent, "id", None) == chat_id:
+                        return ent
+            except Exception as e:
+                logger.debug(f"[ResolveEntity] Dialog warm-up failed: {e}")
+            return await client.get_entity(chat_id)
+        return await client.get_entity(ref)
+
     async def _parse_chat_participants(
         self,
         session_name: str,
-        chat_link: str,
-        max_users: int = 200,
+        chat_ref: str | int = "",
+        chat_link: str | int | None = None,
+        max_users: int = 500,
         parse_bio: bool = False,
         detect_gender: bool = False,
         progress_callback=None
@@ -1325,30 +1408,33 @@ class TelethonCore:
         """
         Парсинг участников чата через GetParticipantsRequest.
         Собирает всех участников группы, не только активных.
+        chat_ref/chat_link: ссылка (@name, t.me/...) или числовой ID чата
+        (для приватных групп, где аккаунт пользователя состоит в чате).
         """
         result = ParsingResult()
         client = None
         start_time = datetime.now()
-        
+        ref = chat_ref if chat_ref not in (None, "") else chat_link
+
         try:
-            client, actual_session = await self.get_client_with_fallback(session_name)
+            client, _ = await self.get_client_with_fallback(session_name)
             if not client:
                 result.errors.append("Не удалось подключиться. Переподключите аккаунт.")
                 return result
-            
+
             # Получаем чат
             try:
-                entity = await client.get_entity(chat_link)
-                result.target_title = getattr(entity, 'title', chat_link)
+                entity = await self._resolve_entity(client, ref)
+                result.target_title = getattr(entity, 'title', str(ref))
             except Exception as e:
-                result.errors.append(f"Не удалось найти чат: {str(e)}")
+                result.errors.append(f"Не удалось найти чат: {e!s}")
                 return result
-            
+
             logger.info(f"Parsing participants of: {result.target_title}")
-            
-            users_dict: Dict[int, ParsedUser] = {}
-            admins_dict: Dict[int, ParsedUser] = {}
-            
+
+            users_dict: dict[int, ParsedUser] = {}
+            admins_dict: dict[int, ParsedUser] = {}
+
             # Сначала получаем админов
             try:
                 admins = await self._get_channel_admins(client, entity)
@@ -1357,19 +1443,19 @@ class TelethonCore:
                     admin.is_admin = True
             except Exception as e:
                 logger.warning(f"Could not fetch admins: {e}")
-            
+
             # Пробуем получить участников через iter_participants (без offset)
             try:
                 users_fetched = 0
-                
+
                 # iter_participants сам управляет пагинацией
                 async for participant in client.iter_participants(entity, limit=max_users):
                     try:
                         if not isinstance(participant, User) or participant.bot:
                             continue
-                        if participant.id == config.ADMIN_ID:
+                        if participant.id in await self._get_own_ids(client):
                             continue
-                        
+
                         user = ParsedUser(
                             user_id=participant.id,
                             username=participant.username,
@@ -1377,27 +1463,35 @@ class TelethonCore:
                             last_name=participant.last_name,
                             is_bot=participant.bot,
                             is_premium=getattr(participant, 'premium', False) or False,
-                            is_admin=participant.id in admins_dict
+                            is_admin=participant.id in admins_dict,
+                            phone=getattr(participant, 'phone', None),
+                            last_activity=self._status_to_datetime(
+                                getattr(participant, 'status', None)
+                            )
                         )
-                        
+
                         # Определяем пол если включено
                         if detect_gender:
                             user.gender = self._detect_gender(participant.first_name)
-                        
+
                         # Получаем био если включено (медленная операция!)
                         if parse_bio:
                             user.bio = await self._get_user_bio(client, participant.id)
                             await asyncio.sleep(random.uniform(0.5, 1.5))
-                        
+
                         users_dict[participant.id] = user
                         users_fetched += 1
-                        
+
                         # Прогресс каждые 10 пользователей
                         if progress_callback and users_fetched % 10 == 0:
                             await progress_callback(users_fetched, max_users, len(users_dict))
-                        
-                        await self._random_delay(0.3)  # Меньшая задержка для iter
-                        
+
+                        # Анти-бан: пауза ПОСЛЕ КАЖДЫХ 50 участников, а не после
+                        # каждого (GetParticipants и так отдаёт по 200 за запрос;
+                        # per-user задержки давали 3 минуты на 500 юзеров).
+                        if users_fetched % 50 == 0:
+                            await asyncio.sleep(random.uniform(0.5, 1.2))
+
                     except FloodWaitError as e:
                         if e.seconds <= MAX_FLOOD_WAIT:
                             logger.warning(f"FloodWait: waiting {e.seconds}s")
@@ -1409,7 +1503,7 @@ class TelethonCore:
                             await asyncio.sleep(e.seconds + 1)
                         else:
                             raise
-                
+
             except errors.ChatAdminRequiredError:
                 result.errors.append("HIDDEN_MEMBERS")
                 logger.warning("Chat participants are hidden by admins")
@@ -1419,60 +1513,66 @@ class TelethonCore:
                     result.errors.append("HIDDEN_MEMBERS")
                     return result
                 raise
-            
+
             result.users = list(users_dict.values())
             result.admins = list(admins_dict.values())
             result.total_messages_scanned = len(users_dict)
-            
+
             logger.info(f"Participants parsing completed. Found {len(result.users)} users")
-            
+
         except Exception as e:
-            error_msg = f"Ошибка парсинга участников: {str(e)}"
+            error_msg = f"Ошибка парсинга участников: {e!s}"
             result.errors.append(error_msg)
-            logger.error(error_msg, exc_info=True)
+            logger.error(error_msg)
         finally:
-            if client:
-                await client.disconnect()
+            # Клиент остаётся подключённым в кэше (переиспользование).
             result.parsing_time = (datetime.now() - start_time).total_seconds()
-        
+
         return result
-    
+
     async def _parse_chat_by_id(
         self,
         session_name: str,
         chat_id: int,
         max_messages: int = 200,
+        time_filter_days: int | None = None,
         parse_bio: bool = False,
         detect_gender: bool = False,
         progress_callback=None
     ) -> ParsingResult:
         """
         Парсинг чата по ID (для функции "Мои Чаты").
+        time_filter_days: окно активности (1/3/7 дней); None — без фильтра даты.
         """
         result = ParsingResult()
         client = None
         start_time = datetime.now()
-        
+
         try:
-            client, actual_session = await self.get_client_with_fallback(session_name)
+            client, _ = await self.get_client_with_fallback(session_name)
             if not client:
                 result.errors.append("Не удалось подключиться. Переподключите аккаунт.")
                 return result
-            
+
             # Получаем чат по ID
             try:
                 entity = await client.get_entity(chat_id)
                 result.target_title = getattr(entity, 'title', str(chat_id))
             except Exception as e:
-                result.errors.append(f"Не удалось найти чат: {str(e)}")
+                result.errors.append(f"Не удалось найти чат: {e!s}")
                 return result
-            
+
             logger.info(f"Parsing chat by ID: {result.target_title}")
-            
-            users_dict: Dict[int, ParsedUser] = {}
-            admins_dict: Dict[int, ParsedUser] = {}
+
+            # Окно активности (сутки/3 дня/7 дней)
+            cutoff_date = None
+            if time_filter_days:
+                cutoff_date = datetime.now(UTC) - timedelta(days=time_filter_days)
+
+            users_dict: dict[int, ParsedUser] = {}
+            admins_dict: dict[int, ParsedUser] = {}
             messages_scanned = 0
-            
+
             # Получаем администраторов
             try:
                 admins = await self._get_chat_admins(client, entity)
@@ -1481,11 +1581,15 @@ class TelethonCore:
                     admin.is_admin = True
             except Exception as e:
                 logger.warning(f"Could not fetch admins: {e}")
-            
+
             # Итерируемся по сообщениям
             async for message in client.iter_messages(entity, limit=max_messages):
                 messages_scanned += 1
-                
+
+                # Окно активности: сообщения старше cutoff пропускаем
+                if cutoff_date and message.date < cutoff_date:
+                    continue
+
                 if message.sender:
                     user = await self._process_user_extended(
                         client,
@@ -1495,7 +1599,7 @@ class TelethonCore:
                         parse_bio=parse_bio,
                         detect_gender=detect_gender
                     )
-                    
+
                     if user and not user.is_bot:
                         result.raw_messages.append({
                             "user_id": user.user_id,
@@ -1503,54 +1607,57 @@ class TelethonCore:
                             "text": message.text[:200] if message.text else "",
                             "date": message.date.isoformat()
                         })
-                
+
                 if progress_callback and messages_scanned % 20 == 0:
                     await progress_callback(messages_scanned, max_messages, len(users_dict))
-                
+
                 # Увеличенная задержка если парсим био
                 if parse_bio:
                     await asyncio.sleep(random.uniform(1.0, 2.0))
                 else:
                     await self._random_delay()
-            
+
             result.users = list(users_dict.values())
             result.admins = list(admins_dict.values())
             result.total_messages_scanned = messages_scanned
-            
-            logger.info(f"Chat parsing completed. Found {len(result.users)} users")
-            
+
+            logger.info(
+                f"Chat parsing completed. Found {len(result.users)} users "
+                f"(window={time_filter_days or 'all'} days)"
+            )
+
         except Exception as e:
-            error_msg = f"Ошибка парсинга: {str(e)}"
+            error_msg = f"Ошибка парсинга: {e!s}"
             result.errors.append(error_msg)
-            logger.error(error_msg, exc_info=True)
+            logger.exception(error_msg)
         finally:
-            if client:
-                await client.disconnect()
+            # Клиент остаётся подключённым в кэше (переиспользование) —
+            # disconnect здесь ломал бы reuse и замедлял следующие парсинги.
             result.parsing_time = (datetime.now() - start_time).total_seconds()
-        
+
         return result
-    
+
     async def _process_user_extended(
         self,
         client: TelegramClient,
         sender: User,
         message_date: datetime,
-        users_dict: Dict[int, ParsedUser],
+        users_dict: dict[int, ParsedUser],
         parse_bio: bool = False,
         detect_gender: bool = False
-    ) -> Optional[ParsedUser]:
+    ) -> ParsedUser | None:
         """Расширенная обработка пользователя с био и полом"""
         if not isinstance(sender, User):
             return None
-        
+
         if sender.bot and sender.id != config.ADMIN_ID:
             return None
-        
-        if sender.id == config.ADMIN_ID:
+
+        if sender.id in await self._get_own_ids(client):
             return None
-        
+
         user_id = sender.id
-        
+
         if user_id in users_dict:
             user = users_dict[user_id]
             user.message_count += 1
@@ -1568,32 +1675,34 @@ class TelethonCore:
                 phone=sender.phone,
                 is_premium=getattr(sender, 'premium', False) or False
             )
-            
+
             # Определяем пол
             if detect_gender:
                 user.gender = self._detect_gender(sender.first_name)
-            
+
             # Получаем био (медленно!)
             if parse_bio:
                 user.bio = await self._get_user_bio(client, user_id)
-            
+
             users_dict[user_id] = user
-        
+
         return user
-    
-    async def _get_user_bio(self, client: TelegramClient, user_id: int) -> Optional[str]:
+
+    async def _get_user_bio(self, client: TelegramClient, user_id: int) -> str | None:
         """Получить био пользователя через GetFullUserRequest
 
         Bio — необязательное обогащение. Мелкие FloodWait выжидаем (до 3 раз
         за парсинг), после чего отключаем bio-запросы до конца парсинга.
+        Все запросы проходят через aiolimiter (BIO_REQUESTS_PER_MINUTE).
         """
         try:
-            full_user = await client(GetFullUserRequest(user_id))
+            async with self._bio_limiter:
+                full_user = await client(GetFullUserRequest(user_id))
             if full_user and full_user.full_user:
                 return full_user.full_user.about
         except FloodWaitError as e:
             floods = getattr(client, "_bio_flood_count", 0) + 1
-            setattr(client, "_bio_flood_count", floods)
+            client._bio_flood_count = floods
 
             # Мелкий FloodWait: выжидаем и продолжаем собирать био
             if e.seconds <= 30 and floods <= 3:
@@ -1601,35 +1710,36 @@ class TelethonCore:
                 if e.seconds > 2:
                     await asyncio.sleep(e.seconds + 1)
                 try:
-                    full_user = await client(GetFullUserRequest(user_id))
+                    async with self._bio_limiter:
+                        full_user = await client(GetFullUserRequest(user_id))
                     if full_user and full_user.full_user:
                         return full_user.full_user.about
                 except Exception:
-                    pass
+                    logger.debug("Non-critical operation failed (ignored)", exc_info=True)
                 return None
 
             # Слишком долго/часто: отключаем bio-запросы до конца парсинга
             logger.warning(f"FloodWait getting bio: {e.seconds}s; disabling bio lookups for this parse")
-            setattr(client, "_bio_disabled_flood", True)
+            client._bio_disabled_flood = True
         except Exception as e:
             logger.debug(f"Could not get bio for {user_id}: {e}")
         return None
-    
-    def _detect_gender(self, first_name: Optional[str]) -> str:
+
+    def _detect_gender(self, first_name: str | None) -> str:
         """
         Определить пол по имени (эвристика).
         Основано на окончаниях русских имён.
         """
         if not first_name:
             return "неизвестно"
-        
+
         name = first_name.strip().lower()
-        
+
         # Женские окончания
         female_endings = ('а', 'я', 'ия', 'ья', 'ея')
         # Исключения (мужские имена на а/я)
         male_exceptions = (
-            'никита', 'илья', 'данила', 'кузьма', 'фома', 'лука', 
+            'никита', 'илья', 'данила', 'кузьма', 'фома', 'лука',
             'савва', 'миша', 'саша', 'вова', 'дима', 'женя', 'валя',
             'костя', 'коля', 'сережа', 'серёжа', 'паша', 'гоша',
             'лёша', 'леша', 'вася', 'петя', 'ваня', 'толя', 'боря',
@@ -1653,17 +1763,17 @@ class TelethonCore:
             'alex', 'sergey', 'andrey', 'dmitry', 'maxim', 'ivan',
             'michael', 'kirill', 'roman', 'pavel', 'denis', 'anton'
         )
-        
+
         # Проверяем явные списки
         if name in female_names:
             return "F"
         if name in male_names or name in male_exceptions:
             return "M"
-        
+
         # Проверяем окончания
         if name.endswith(female_endings) and name not in male_exceptions:
             return "F"
-        
+
         return "M"  # По умолчанию мужской (большинство без окончания)
 
 

@@ -5,10 +5,11 @@ Checks user subscription to required channel on every action
 
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, Union
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from aiogram import BaseMiddleware, Bot
-from aiogram.types import Message, CallbackQuery, TelegramObject
+from aiogram.types import CallbackQuery, Message, TelegramObject
 
 import keyboards
 from database import db
@@ -21,7 +22,7 @@ CHANNEL_URL = keyboards.SUBSCRIPTION_CHANNEL_LINK
 
 # In-memory кэш для оптимизации (TTL 10 секунд)
 # Формат: {user_id: (is_subscribed, timestamp)}
-_subscription_cache: Dict[int, tuple] = {}
+_subscription_cache: dict[int, tuple] = {}
 CACHE_TTL = 10  # секунд
 
 # Поведение при ошибке проверки через Telegram API.
@@ -75,27 +76,27 @@ class SubscriptionMiddleware(BaseMiddleware):
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
-        event: Union[Message, CallbackQuery],
-        data: Dict[str, Any]
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: Message | CallbackQuery,
+        data: dict[str, Any]
     ) -> Any:
         # Получаем user_id
         user = getattr(event, 'from_user', None)
         if not user:
             return await handler(event, data)
-        
+
         user_id = user.id
-        
+
         # Пропускаем callback проверки подписки (предотвращение цикла)
         if isinstance(event, CallbackQuery) and event.data == "check_subscription":
             return await handler(event, data)
-        
+
         # Получаем bot из data
         bot: Bot = data.get('bot')
         if not bot:
             logger.warning("Bot not found in middleware data")
             return await handler(event, data)
-        
+
         # Проверяем подписку через единую функцию (общий кэш + API + БД)
         is_subscribed = await is_user_subscribed(bot, user_id)
 
@@ -110,8 +111,8 @@ class SubscriptionMiddleware(BaseMiddleware):
         return None
 
     async def _show_unsubscribed_message(
-        self, 
-        event: Union[Message, CallbackQuery],
+        self,
+        event: Message | CallbackQuery,
         bot: Bot
     ):
         """Показывает сообщение об отписке"""
@@ -122,9 +123,9 @@ class SubscriptionMiddleware(BaseMiddleware):
             f"{CHANNEL_URL}\n\n"
             f"{premium.tg('success')} <i>Подписались? Нажмите любую кнопку — доступ вернётся автоматически.</i>"
         )
-        
+
         keyboard = keyboards.get_unsubscribed_menu()
-        
+
         try:
             if isinstance(event, CallbackQuery):
                 # Для callback — редактируем сообщение
@@ -145,13 +146,12 @@ class SubscriptionMiddleware(BaseMiddleware):
             logger.error(f"Error showing unsubscribed message: {e}")
 
 
-def clear_subscription_cache(user_id: int = None):
+def clear_subscription_cache(user_id: int | None = None):
     """
     Очистить кэш подписки.
     Если user_id указан — только для этого пользователя.
     Если None — очистить весь кэш.
     """
-    global _subscription_cache
     if user_id is not None:
         _subscription_cache.pop(user_id, None)
     else:

@@ -5,12 +5,13 @@ Creates Telegram session file for the bot
 Run this BEFORE starting the main bot to create system_session.
 """
 
+import asyncio
 import os
 import sys
-import asyncio
 from pathlib import Path
-from telethon import TelegramClient
+
 from dotenv import load_dotenv
+from telethon import TelegramClient
 
 # Load environment variables
 load_dotenv()

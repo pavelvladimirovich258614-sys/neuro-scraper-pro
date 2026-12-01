@@ -4,7 +4,8 @@ Help Handlers
 """
 
 import logging
-from aiogram import Router, F
+
+from aiogram import F, Router
 from aiogram.types import CallbackQuery
 
 import keyboards
