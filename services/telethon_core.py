@@ -481,10 +481,11 @@ class TelethonCore:
                         status="Читаю посты и комментарии…"
                     )
 
-                # Проверяем временной фильтр
-                if cutoff_date and message.date < cutoff_date:
-                    logger.info(f"Reached cutoff date at post {posts_scanned}")
-                    break
+                # ВАЖНО: не останавливаемся на первом «старом» посте —
+                # свежие комментарии могут быть и под постами старше cutoff
+                # (например, канал не постил сутки, но комменты пишут сейчас).
+                # Фильтр по дате применяется к самим комментариям (ниже),
+                # объём работы ограничен лимитом max_posts.
 
                 # Собираем комментарии к посту
                 if message.replies and message.replies.replies > 0:
@@ -498,9 +499,10 @@ class TelethonCore:
                         ):
                             comment_batch += 1
 
-                            # Проверяем временной фильтр для комментария
+                            # Комментарии в треде идут от новых к старым:
+                            # первый «старый» означает, что дальше все старые.
                             if cutoff_date and comment.date < cutoff_date:
-                                continue
+                                break
 
                             if comment.sender:
                                 user = await self._process_user(
@@ -522,7 +524,7 @@ class TelethonCore:
                                                 posts_scanned, max_posts, len(users_dict),
                                                 status="Telegram ограничил запросы bio; продолжаю без bio"
                                             )
-                                        await asyncio.sleep(random.uniform(0.3, 0.8))
+                                        await asyncio.sleep(random.uniform(1.0, 2.0))
 
                                     # Сохраняем raw данные
                                     result.raw_messages.append({
@@ -571,7 +573,7 @@ class TelethonCore:
             result.admins = list(admins_dict.values())
             result.total_messages_scanned = posts_scanned
 
-            logger.info(f"Parsing completed. Found {len(result.users)} users, {len(result.admins)} admins")
+            logger.info(f"Parsing completed. Scanned {posts_scanned} posts, found {len(result.users)} users, {len(result.admins)} admins")
 
         except FloodWaitError as e:
             # FloodWait на уровне канала - ждём и продолжаем с сохранённым прогрессом
@@ -722,7 +724,7 @@ class TelethonCore:
                                 # Получаем био если включено (медленная операция!)
                                 if parse_bio and not user.bio:
                                     user.bio = await self._get_user_bio(client, user.user_id)
-                                    await asyncio.sleep(random.uniform(0.3, 0.8))
+                                    await asyncio.sleep(random.uniform(1.0, 2.0))
 
                                 # Сохраняем raw данные
                                 result.raw_messages.append({
@@ -855,7 +857,7 @@ class TelethonCore:
                         # Получаем био если включено
                         if parse_bio and not user.bio:
                             user.bio = await self._get_user_bio(client, user.user_id)
-                            await asyncio.sleep(random.uniform(0.3, 0.8))
+                            await asyncio.sleep(random.uniform(1.0, 2.0))
 
                         # Сохраняем raw данные
                         result.raw_messages.append({
@@ -1386,7 +1388,7 @@ class TelethonCore:
                 
                 # Увеличенная задержка если парсим био
                 if parse_bio:
-                    await asyncio.sleep(random.uniform(0.3, 0.8))
+                    await asyncio.sleep(random.uniform(1.0, 2.0))
                 else:
                     await self._random_delay()
             
@@ -1459,15 +1461,34 @@ class TelethonCore:
         return user
     
     async def _get_user_bio(self, client: TelegramClient, user_id: int) -> Optional[str]:
-        """Получить био пользователя через GetFullUserRequest"""
+        """Получить био пользователя через GetFullUserRequest
+
+        Bio — необязательное обогащение. Мелкие FloodWait выжидаем (до 3 раз
+        за парсинг), после чего отключаем bio-запросы до конца парсинга.
+        """
         try:
             full_user = await client(GetFullUserRequest(user_id))
             if full_user and full_user.full_user:
                 return full_user.full_user.about
         except FloodWaitError as e:
+            floods = getattr(client, "_bio_flood_count", 0) + 1
+            setattr(client, "_bio_flood_count", floods)
+
+            # Мелкий FloodWait: выжидаем и продолжаем собирать био
+            if e.seconds <= 30 and floods <= 3:
+                logger.warning(f"FloodWait getting bio: waiting {e.seconds}s (flood #{floods})")
+                if e.seconds > 2:
+                    await asyncio.sleep(e.seconds + 1)
+                try:
+                    full_user = await client(GetFullUserRequest(user_id))
+                    if full_user and full_user.full_user:
+                        return full_user.full_user.about
+                except Exception:
+                    pass
+                return None
+
+            # Слишком долго/часто: отключаем bio-запросы до конца парсинга
             logger.warning(f"FloodWait getting bio: {e.seconds}s; disabling bio lookups for this parse")
-            # Bio is optional enrichment. Stop querying it for this run instead
-            # of serially waiting/retrying for every remaining participant.
             setattr(client, "_bio_disabled_flood", True)
         except Exception as e:
             logger.debug(f"Could not get bio for {user_id}: {e}")

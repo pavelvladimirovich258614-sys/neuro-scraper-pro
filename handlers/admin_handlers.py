@@ -569,7 +569,7 @@ async def admin_list_admins(callback: CallbackQuery):
 async def back_to_admin_menu(callback: CallbackQuery):
     """Возврат в админ-панель"""
     await callback.message.edit_text(
-        "👑 <b>Админ-панель</b>\n\nВыберите действие:",
+        f"{premium.tg('premium')} <b><u>Админ-панель</u></b>\n\n{premium.tg('settings')} <i>Выберите действие:</i>",
         reply_markup=keyboards.get_admin_menu(),
         parse_mode="HTML"
     )

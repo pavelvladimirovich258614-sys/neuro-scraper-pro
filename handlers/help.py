@@ -9,6 +9,7 @@ from aiogram import Router, F
 from aiogram.types import CallbackQuery
 
 import keyboards
+import premium
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,8 @@ router = Router()
 async def show_help(callback: CallbackQuery):
     """Показать меню помощи"""
     await callback.message.edit_text(
-        "❓ <b>Раздел помощи</b>\n\nВыберите интересующую тему:",
+        f"{premium.tg('help')} <b><u>Раздел помощи</u></b>\n\n"
+        f"{premium.tg('success')} <i>Выберите интересующую тему:</i>",
         reply_markup=keyboards.get_help_menu(),
         parse_mode="HTML"
     )
@@ -30,31 +32,30 @@ async def show_help(callback: CallbackQuery):
 @router.callback_query(F.data == "help_channels")
 async def help_channels(callback: CallbackQuery):
     """Помощь по парсингу каналов"""
-    text = """
-📖 <b>Как парсить каналы</b>
+    text = f"""
+{premium.tg("chart")} <b><u>Как парсить каналы</u></b>
 
-<b>Что такое парсинг каналов?</b>
-Это сбор активных пользователей из комментариев к постам в Telegram-каналах.
+{premium.tg("target")} <b>Что это?</b>
+{premium.tg("success")} <i>Сбор активных пользователей из комментариев к постам в Telegram-каналах.</i>
 
-<b>Как это работает:</b>
-
-1️⃣ Выберите "Парсинг каналов" в главном меню
-2️⃣ Выберите временной фильтр (неделя/месяц/3 месяца)
+{premium.tg("settings")} <b>Как это работает:</b>
+<blockquote>1️⃣ Выберите «Парсинг каналов» в главном меню
+2️⃣ Выберите временной фильтр (день/неделя/месяц/3 месяца)
 3️⃣ Отправьте ссылку на канал (например: https://t.me/channel_name)
 4️⃣ Дождитесь завершения парсинга
 5️⃣ Получите два файла:
-   • Excel с полной информацией
-   • TXT со списком юзернеймов
+{premium.tg("chart")} Excel с полной информацией
+{premium.tg("list")} TXT со списком юзернеймов</blockquote>
 
-<b>Что вы получите:</b>
-• Список активных пользователей
-• Юзернеймы и ID
-• Дата последней активности
-• Количество сообщений
-• Отдельный список админов
+{premium.tg("premium")} <b>Что вы получите:</b>
+<blockquote expandable>{premium.tg("success")} Список активных пользователей
+{premium.tg("list")} Юзернеймы и ID
+{premium.tg("settings")} Дата последней активности
+{premium.tg("chart")} Количество сообщений
+{premium.tg("premium")} Отдельный список админов</blockquote>
 
-<b>Примечание:</b>
-Для парсинга публичных каналов используйте системную сессию.
+{premium.tg("help")} <b>Примечание:</b>
+<i>Для парсинга публичных каналов используйте системную сессию.</i>
 """
     await callback.message.edit_text(
         text,
@@ -67,35 +68,29 @@ async def help_channels(callback: CallbackQuery):
 @router.callback_query(F.data == "help_chats")
 async def help_chats(callback: CallbackQuery):
     """Помощь по парсингу чатов"""
-    text = """
-📖 <b>Как парсить чаты</b>
+    text = f"""
+{premium.tg("group")} <b><u>Как парсить чаты</u></b>
 
-<b>Что такое парсинг чатов?</b>
-Это сбор активных участников из групповых чатов Telegram.
+{premium.tg("target")} <b>Что это?</b>
+{premium.tg("success")} <i>Сбор активных участников из групповых чатов Telegram.</i>
 
-<b>Как это работает:</b>
+{premium.tg("settings")} <b>Как это работает:</b>
+<blockquote>1️⃣ Выберите «Парсинг чатов» в главном меню
+2️⃣ Выберите режим (участники / активные / мои чаты)
+3️⃣ Выберите временной фильтр
+4️⃣ Отправьте ссылку на чат
+5️⃣ Получите отчёты</blockquote>
 
-1️⃣ Выберите "Парсинг чатов" в главном меню
-2️⃣ Выберите временной фильтр
-3️⃣ Отправьте ссылку на чат
-4️⃣ Дождитесь завершения парсинга
-5️⃣ Получите отчеты
+{premium.tg("group")} <b>Типы чатов:</b>
+<blockquote expandable>{premium.tg("success")} <b>Публичные</b> — используйте системную сессию
+{premium.tg("settings")} Формат: https://t.me/chat_username
+{premium.tg("premium")} <b>Закрытые</b> — добавьте свой аккаунт, который состоит в чате, и используйте его</blockquote>
 
-<b>Типы чатов:</b>
-
-<b>Публичные:</b>
-Используйте системную сессию
-Формат: https://t.me/chat_username
-
-<b>Закрытые:</b>
-Добавьте свой аккаунт, который состоит в чате
-Используйте его для парсинга
-
-<b>Что вы получите:</b>
-• Активные участники за выбранный период
-• Полная информация о каждом
-• Список администраторов
-• Статистика активности
+{premium.tg("premium")} <b>Что вы получите:</b>
+<blockquote expandable>{premium.tg("success")} Активные участники за выбранный период
+{premium.tg("list")} Полная информация о каждом
+{premium.tg("premium")} Список администраторов
+{premium.tg("chart")} Статистика активности</blockquote>
 """
     await callback.message.edit_text(
         text,
@@ -108,37 +103,34 @@ async def help_chats(callback: CallbackQuery):
 @router.callback_query(F.data == "help_account")
 async def help_account(callback: CallbackQuery):
     """Помощь по добавлению аккаунта"""
-    text = """
-📖 <b>Как добавить аккаунт</b>
+    text = f"""
+{premium.tg("plus")} <b><u>Как добавить аккаунт</u></b>
 
-<b>Зачем это нужно?</b>
-Для парсинга закрытых чатов, где состоит ваш аккаунт.
+{premium.tg("target")} <b>Зачем это нужно?</b>
+<i>Для парсинга закрытых чатов, где состоит ваш аккаунт.</i>
 
-<b>Пошаговая инструкция:</b>
-
-1️⃣ Нажмите "Добавить аккаунт" в главном меню
+{premium.tg("settings")} <b>Пошаговая инструкция:</b>
+<blockquote expandable>1️⃣ Нажмите «Добавить аккаунт» в главном меню
 
 2️⃣ Введите номер телефона в международном формате:
-   Пример: +79991234567
+{premium.tg("success")} Пример: +79991234567
 
 3️⃣ Получите код от Telegram на этот номер
 
 4️⃣ Введите код в бота (5 цифр)
 
 5️⃣ Если включена 2FA:
-   Введите пароль двухфакторной аутентификации
+{premium.tg("premium")} Введите пароль двухфакторной аутентификации
 
-6️⃣ Готово! Аккаунт добавлен
+6️⃣ Готово! Аккаунт добавлен</blockquote>
 
-<b>Безопасность:</b>
-✅ Все сессии хранятся локально
-✅ Данные не передаются третьим лицам
-✅ Используется официальное API Telegram
+{premium.tg("premium")} <b>Безопасность:</b>
+<blockquote>{premium.tg("success")} Все сессии хранятся локально
+{premium.tg("success")} Данные не передаются третьим лицам
+{premium.tg("success")} Используется официальное API Telegram</blockquote>
 
-<b>Управление аккаунтами:</b>
-В разделе "Мои аккаунты" вы можете:
-• Просмотреть добавленные аккаунты
-• Удалить аккаунт
+{premium.tg("settings")} <b>Управление аккаунтами:</b>
+<i>В разделе «Мои аккаунты» вы можете просмотреть и удалить аккаунты.</i>
 """
     await callback.message.edit_text(
         text,

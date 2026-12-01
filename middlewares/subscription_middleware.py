@@ -115,9 +115,10 @@ class SubscriptionMiddleware(BaseMiddleware):
         bot: Bot
     ):
         """Показывает сообщение об отписке"""
+        import premium
         text = (
-            "❌ <b>Вы отписались от канала. Я всё вижу 👀</b>\n\n"
-            "Подпишитесь на канал чтобы продолжить пользоваться ботом."
+            f"{premium.tg('danger')} <b><u>Вы отписались от канала</u></b>\n\n"
+            f"{premium.tg('channel')} Подпишитесь на канал чтобы продолжить пользоваться ботом."
         )
         
         keyboard = keyboards.get_unsubscribed_menu()
