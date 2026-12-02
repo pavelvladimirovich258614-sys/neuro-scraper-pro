@@ -149,11 +149,39 @@ def test_catalog_excel_report(tmp_path):
 
 
 def test_matches_query():
-    """Фильтр каталогов по теме: название/описание/username."""
+    """Фильтр каталогов: совпадение по ЛЮБОМУ слову запроса (OR)."""
     from services.catalog_service import _matches_query
 
+    # одно слово: вхождение в название/описание/username
     assert _matches_query("Маркетинг про", "", "kanal", "маркетинг")
     assert _matches_query("Канал", "про маркетинг и продажу", "kanal", "маркетинг")
     assert _matches_query("Канал", "", "marketing_chat", "MARKETING")
     assert not _matches_query("Канал", "", "kanal", "маркетинг")
     assert _matches_query("Канал", "", "kanal", None)  # без запроса — всё проходит
+
+    # несколько слов: достаточно совпадения ЛЮБОГО
+    assert _matches_query("Эзотерика", "гороскопы", "esoteric", "эзотерика, желания")
+    assert _matches_query("Желания и цели", "", "wishes", "эзотерика, желания")
+    assert not _matches_query("Стройка", "ремонт", "remont", "эзотерика, желания")
+
+
+def test_split_query():
+    """Разбивка запроса: до 5 слов, короткие отбрасываются."""
+    from services.catalog_service import split_query
+
+    assert split_query("эзотерика, желания, новизна") == ["эзотерика", "желания", "новизна"]
+    assert split_query("крипта  инвестиции  трейдинг") == ["крипта", "инвестиции", "трейдинг"]
+    assert len(split_query("а1 б2 в3 г4 д5 е6 ё7 ж8 з9")) == 5  # лишние отсечены
+    assert split_query("ко  и  на") == ["ко", "на"]  # односимвольные отброшены
+    assert split_query(None) == []
+    assert split_query("") == []
+
+
+def test_match_score_relevance():
+    """Счёт релевантности: сколько слов совпало."""
+    from services.catalog_service import _match_score, split_query
+
+    words = split_query("маркетинг, продажи")
+    assert _match_score("Маркетинг и продажи", "", "mkt", words) == 2
+    assert _match_score("Только маркетинг", "", "mkt", words) == 1
+    assert _match_score("Стройка", "", "remont", words) == 0

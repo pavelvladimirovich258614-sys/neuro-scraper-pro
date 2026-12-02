@@ -2018,10 +2018,10 @@ CATALOG_MENU_TEXT = f"""{premium.tg('globe')} <b><u>Чаты и каналы —
 
 CATALOG_ASK_QUERY_TEXT = f"""{premium.tg('search')} <b><u>Поиск по теме</u></b>
 
-{premium.tg('clipboard')} Напишите тему или ключевое слово
-{premium.tg('link')} Примеры: <i>маркетинг, фриланс, крипта, недвижимость</i>
+{premium.tg('clipboard')} Напишите тему — <b>до 5 слов</b> (через запятую или пробел)
+{premium.tg('link')} Примеры: <i>маркетинг, фриланс</i> · <i>крипта, инвестиции, трейдинг</i>
 
-{premium.tg('settings')} <i>Соберём до {{limit}} записей со всех источников</i>
+{premium.tg('settings')} <i>Ищем по любому из слов во всех источниках, до {{limit}} записей</i>
 """
 
 
@@ -2033,6 +2033,12 @@ def _catalog_progress_text(scanned: int, status: str | None = None) -> str:
         f"{status_line}\n\n"
         f"{premium.tg('settings')} <i>Пожалуйста, подождите...</i>"
     )
+
+
+async def _safe_edit(msg, text: str, **kwargs) -> None:
+    """edit_text, который молча пропускает 'message is not modified'."""
+    with contextlib.suppress(TelegramBadRequest):
+        await msg.edit_text(text, **kwargs)
 
 
 async def _run_catalog_collection(
@@ -2055,9 +2061,10 @@ async def _run_catalog_collection(
     limit = config.CATALOG_LIMIT
     try:
         progress_msg = callback.message
-        await progress_msg.edit_text(
-            _catalog_progress_text(0), parse_mode="HTML",
+        await _safe_edit(
+            progress_msg, _catalog_progress_text(0),
             reply_markup=keyboards.get_parsing_progress_menu(),
+            parse_mode="HTML",
         )
 
         last_update = [0.0]
@@ -2106,7 +2113,8 @@ async def _run_catalog_collection(
 
         if not items:
             error_text = "\n".join(errors) or "Ничего не найдено"
-            await progress_msg.edit_text(
+            await _safe_edit(
+                progress_msg,
                 f"{premium.tg('danger')} <b><u>Ничего не собрали</u></b>\n\n"
                 f"{html.escape(error_text)}",
                 reply_markup=keyboards.get_catalog_menu(),
@@ -2115,7 +2123,8 @@ async def _run_catalog_collection(
             return
 
         # Отчёты
-        await progress_msg.edit_text(
+        await _safe_edit(
+            progress_msg,
             f"{premium.tg('doc')} Создаём отчёты...", parse_mode="HTML"
         )
         source_name = " + ".join(
@@ -2125,7 +2134,8 @@ async def _run_catalog_collection(
             items, kind=kind, source_name=source_name, query=query
         )
         if not excel_path or not txt_path:
-            await progress_msg.edit_text(
+            await _safe_edit(
+                progress_msg,
                 f"{premium.tg('danger')} Ошибка при создании отчётов",
                 reply_markup=keyboards.get_catalog_menu(),
                 parse_mode="HTML",
@@ -2165,9 +2175,10 @@ async def _run_catalog_collection(
             parse_mode="HTML",
         )
 
-        await progress_msg.edit_text(
+        await _safe_edit(
+            progress_msg,
             f"{premium.tg('success')} <b><u>Готово!</u></b>\n\n"
-            f"<blockquote>{premium.tg('globe')} Источник: <b>{html.escape(source_name)}</b>\n"
+            f"<blockquote>{premium.tg('globe')} Источники: <b>{html.escape(source_name)}</b>\n"
             f"{premium.tg('link')} Собрано: <b>{len(items)}</b> {kind_word}\n"
             f"{premium.tg('doc')} Файлы: Excel + TXT</blockquote>",
             parse_mode="HTML",
@@ -2243,16 +2254,36 @@ async def catalog_chats_menu(callback: CallbackQuery, state: FSMContext):
 
 @router.message(CatalogStates.enter_query)
 async def process_catalog_query(message: Message, state: FSMContext):
-    """Ввод темы: собираем со ВСЕХ источников сразу, дедуп, файлы"""
+    """Ввод темы: собираем со ВСЕХ источников сразу, дедуп, файлы.
+
+    Запрос — до 5 слов; ищем по совпадению любого слова (OR).
+    """
     query = (message.text or "").strip()
     if message.from_user.id in _active_parsings:
         await message.answer("Дождитесь завершения текущего сбора")
         return
-    if not (2 <= len(query) <= 64):
+    if not (2 <= len(query) <= 120):
         await message.answer(
-            f"{premium.tg('danger')} Запрос должен быть от 2 до 64 символов. Попробуйте ещё раз:"
+            f"{premium.tg('danger')} Запрос должен быть от 2 до 120 символов. Попробуйте ещё раз:"
         )
         return
+
+    from services.catalog_service import split_query
+
+    words = split_query(query)
+    if not words:
+        await message.answer(
+            f"{premium.tg('danger')} Каждое слово — минимум 2 символа. Попробуйте ещё раз:"
+        )
+        return
+    if len(words) > config.MAX_QUERY_WORDS:
+        words = words[:config.MAX_QUERY_WORDS]
+        await message.answer(
+            f"{premium.tg('settings')} Больше 5 слов не берём — ищем по первым пяти: "
+            f"<b>{html.escape(', '.join(words))}</b>",
+            parse_mode="HTML",
+        )
+    query = " ".join(words)
 
     data = await state.get_data()
     kind = data.get("catalog_kind", "channel")
@@ -2262,9 +2293,11 @@ async def process_catalog_query(message: Message, state: FSMContext):
     if config.TGSTAT_API_TOKEN:
         sources.append("tgstat")
 
-    # Служебное сообщение, которое будет редактироваться прогрессом
+    # Служебное сообщение прогресса: текст-заглушка (НЕ совпадающий с
+    # _catalog_progress_text(0), иначе Telegram отклонит правку
+    # «message is not modified»)
     status_msg = await message.answer(
-        _catalog_progress_text(0), parse_mode="HTML",
+        f"{premium.tg('rocket')} Запускаем поиск...",
         reply_markup=keyboards.get_parsing_progress_menu(),
     )
 

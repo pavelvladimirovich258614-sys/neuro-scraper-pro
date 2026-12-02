@@ -63,9 +63,32 @@ USERNAME_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_]{3,31})\b")
 TME_RE = re.compile(r"(?:t\.me/|tg://resolve\?domain=)([A-Za-z][A-Za-z0-9_]{3,31})")
 TMENU_TITLE_RE = re.compile(r"«(.+?)»")
 
+MAX_QUERY_WORDS = 5
 
-def _is_tme_username(name: str) -> bool:
-    return name.lower() not in _SKIP_USERNAMES and not name.lower().endswith("bot")
+
+def split_query(query: str | None) -> list[str]:
+    """Разбить запрос на слова (до MAX_QUERY_WORDS), отбросить короче 2 символов."""
+    if not query:
+        return []
+    words = re.split(r"[\s,;]+", query.strip())
+    return [w for w in (w.strip() for w in words) if len(w) >= 2][:MAX_QUERY_WORDS]
+
+
+def _match_score(title: str, desc: str, username: str, words: list[str]) -> int:
+    """Сколько слов запроса нашлось в названии/описании/username (0 — мимо)."""
+    if not words:
+        return 1
+    hay = f"{title} {desc} {username}".lower()
+    return sum(1 for w in words if w.lower() in hay)
+
+
+def _matches_query(item_title: str, item_desc: str, item_username: str,
+                   query: str | None) -> bool:
+    """Совпадение по любому слову запроса (OR)."""
+    if not query:
+        return True
+    return _match_score(item_title, item_desc, item_username,
+                        split_query(query)) > 0
 
 
 # ============================================================================
@@ -110,47 +133,58 @@ def _parse_tgsearch_card(node) -> CatalogItem | None:
 
 async def fetch_tgsearch(kind: str, query: str | None, limit: int,
                          progress=None) -> list[CatalogItem]:
-    """tgsearch.org: главная (популярное) или поиск /search?query=..."""
+    """tgsearch.org: главная (популярное) или поиск по каждому слову запроса."""
     items: list[CatalogItem] = []
     seen: set[str] = set()
     base = "https://tgsearch.org"
-    paths = ([f"{base}/search"] if query else [base])
-    params_tpl = ({"query": query} if query else {})
+
+    # Многословный запрос: отдельный поиск по каждому слову (до 3), merge.
+    # Одно слово — до 2 страниц, без запроса — главная до 5 страниц.
+    words = split_query(query)[:3] if query else [None]
+    max_pages = 2 if query else 5
 
     async with httpx.AsyncClient(
         headers={"User-Agent": UA, "Accept-Language": "ru,en;q=0.8"},
         timeout=20, follow_redirects=True,
     ) as client:
-        for page in range(1, 6):  # до 5 страниц
-            params = dict(params_tpl)
-            if page > 1:
-                params["page"] = page
-            try:
-                resp = await client.get(paths[0], params=params)
-            except httpx.HTTPError as e:
-                raise CatalogError(f"tgsearch.org недоступен: {e}") from e
-            if resp.status_code != 200:
+        stop = False
+        for word in words:
+            if stop:
                 break
-            tree = LexborHTMLParser(resp.text)
-            found_on_page = 0
-            for card in tree.css("div.channel-card"):
-                item = _parse_tgsearch_card(card)
-                if item is None:
-                    continue
-                key = item.username or item.title
-                if key in seen:
-                    continue
-                seen.add(key)
-                item.kind = kind
-                items.append(item)
-                found_on_page += 1
-                if len(items) >= limit:
+            for page in range(1, max_pages + 1):
+                params = {"query": word} if word else {}
+                if page > 1:
+                    params["page"] = page
+                url = f"{base}/search" if word else base
+                try:
+                    resp = await client.get(url, params=params)
+                except httpx.HTTPError as e:
+                    raise CatalogError(f"tgsearch.org недоступен: {e}") from e
+                if resp.status_code != 200:
                     break
-            if progress:
-                await progress(len(items))
-            if found_on_page == 0 or len(items) >= limit:
-                break
-            await asyncio.sleep(config.CATALOG_PAGE_DELAY)
+                tree = LexborHTMLParser(resp.text)
+                found_on_page = 0
+                for card in tree.css("div.channel-card"):
+                    item = _parse_tgsearch_card(card)
+                    if item is None:
+                        continue
+                    key = item.username or item.title
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    item.kind = kind
+                    items.append(item)
+                    found_on_page += 1
+                    if len(items) >= limit:
+                        break
+                if progress:
+                    await progress(len(items))
+                if found_on_page == 0 or len(items) >= limit:
+                    stop = len(items) >= limit
+                    break
+                await asyncio.sleep(config.CATALOG_PAGE_DELAY)
+            if not stop:
+                await asyncio.sleep(config.CATALOG_PAGE_DELAY)
     return items[:limit]
 
 
@@ -220,14 +254,8 @@ TG_CATALOG_CHANNELS = (
 )
 
 
-def _matches_query(item_title: str, item_desc: str, item_username: str,
-                   query: str | None) -> bool:
-    """Фильтр каталогов по теме: вхождение запроса в название/описание/username."""
-    if not query:
-        return True
-    q = query.lower().strip()
-    haystack = f"{item_title} {item_desc} {item_username}".lower()
-    return q in haystack
+def _is_tme_username(name: str) -> bool:
+    return name.lower() not in _SKIP_USERNAMES and not name.lower().endswith("bot")
 
 
 async def fetch_tg_catalogs(session_name: str, kind: str, limit: int,
@@ -304,7 +332,9 @@ async def fetch_tg_catalogs(session_name: str, kind: str, limit: int,
             pass
 
         entity_title = getattr(entity, "title", None) or name
-        if not _matches_query(entity_title, description, name, query):
+        words = split_query(query)
+        score = _match_score(entity_title, description, name, words)
+        if score <= 0:
             continue
 
         items.append(CatalogItem(
@@ -321,6 +351,12 @@ async def fetch_tg_catalogs(session_name: str, kind: str, limit: int,
         if len(items) >= limit:
             break
         await asyncio.sleep(0.3)
+
+    # Сортировка по релевантности: чем больше слов совпало, тем выше
+    words = split_query(query)
+    items.sort(key=lambda it: _match_score(it.title, it.description,
+                                           it.username, words),
+               reverse=True)
     return items[:limit]
 
 
