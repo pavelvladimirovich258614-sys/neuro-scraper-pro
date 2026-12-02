@@ -65,21 +65,72 @@ TMENU_TITLE_RE = re.compile(r"«(.+?)»")
 
 MAX_QUERY_WORDS = 5
 
+# Окончания для лёгкого стемминга (порядок — от длинных к коротким).
+# Цель: «эзотерика»→«эзотерик», «эзотерический»→«эзотер», «желания»→«желани» —
+# чтобы одно слово находило однокоренные. Полный стеммер (pymorphy3) не нужен.
+_STEM_SUFFIXES = tuple(sorted((
+    "ическими", "ическому", "ического", "ический",
+    "овского", "овский", "евского", "евский",
+    "инского", "инский", "ального", "альный",
+    "ельного", "ельный", "тельного", "тельный",
+    "ация", "яция", "ность", "ество", "изма", "изм",
+    "иями", "ями", "ами", "иях", "ях", "ах", "ям", "ам",
+    "ов", "ев", "ей", "ой", "ый", "ий", "ая", "яя",
+    "ое", "ее", "ые", "ие", "ых", "их", "ем", "ом",
+    "ым", "им", "ую", "юю", "ется", "утся",
+    "ика", "на", "ла", "ра", "то", "ло",
+    "а", "я", "ы", "и", "е", "у", "ю", "ь", "й", "о",
+    "ing", "ed", "ly", "es", "s",
+), key=len, reverse=True))
 
-def split_query(query: str | None) -> list[str]:
-    """Разбить запрос на слова (до MAX_QUERY_WORDS), отбросить короче 2 символов."""
+_MIN_STEM_LEN = 4  # короче — слово не режем (иначе «мода»→«мод»)
+
+
+def _stem(word: str) -> str:
+    """Лёгкий стеммер: обрезать окончание, оставить корень (min 4 символа)."""
+    w = word.lower().strip()
+    for suf in _STEM_SUFFIXES:
+        if w.endswith(suf) and len(w) - len(suf) >= _MIN_STEM_LEN:
+            return w[:-len(suf)]
+    return w
+
+
+def split_query(query: str | None, limit: int | None = MAX_QUERY_WORDS) -> list[str]:
+    """Разбить запрос на слова (не короче 2 символов), до limit штук.
+
+    limit=None — вернуть все слова (хендлер сам обрезает по config.MAX_QUERY_WORDS).
+    """
     if not query:
         return []
     words = re.split(r"[\s,;]+", query.strip())
-    return [w for w in (w.strip() for w in words) if len(w) >= 2][:MAX_QUERY_WORDS]
+    words = [w for w in (w.strip() for w in words) if len(w) >= 2]
+    return words if limit is None else words[:limit]
+
+
+_TOKEN_RE = re.compile(r"[a-zа-яё0-9]{2,}")
 
 
 def _match_score(title: str, desc: str, username: str, words: list[str]) -> int:
-    """Сколько слов запроса нашлось в названии/описании/username (0 — мимо)."""
+    """Сколько слов запроса нашлось (0 — мимо). Матчинг: точное слово, корень
+    или общий префикс корней от 4 символов — «эзотерика» находит «эзотерический»."""
     if not words:
         return 1
-    hay = f"{title} {desc} {username}".lower()
-    return sum(1 for w in words if w.lower() in hay)
+    tokens = set(_TOKEN_RE.findall(f"{title} {desc} {username}".lower()))
+    score = 0
+    for w in words:
+        w_low = w.lower()
+        stem = _stem(w_low)
+        if w_low in tokens or stem in tokens:
+            score += 1
+            continue
+        # префиксное совпадение корней: «новизн» ~ «новизна»/«новизны»
+        if len(stem) >= _MIN_STEM_LEN and any(
+            len(t) >= _MIN_STEM_LEN
+            and (t.startswith(stem) or stem.startswith(t))
+            for t in tokens
+        ):
+            score += 1
+    return score
 
 
 def _matches_query(item_title: str, item_desc: str, item_username: str,
@@ -138,9 +189,9 @@ async def fetch_tgsearch(kind: str, query: str | None, limit: int,
     seen: set[str] = set()
     base = "https://tgsearch.org"
 
-    # Многословный запрос: отдельный поиск по каждому слову (до 3), merge.
+    # Многословный запрос: вложенный поиск по каждому слову (до 5), merge.
     # Одно слово — до 2 страниц, без запроса — главная до 5 страниц.
-    words = split_query(query)[:3] if query else [None]
+    words = split_query(query) if query else [None]
     max_pages = 2 if query else 5
 
     async with httpx.AsyncClient(
@@ -366,9 +417,10 @@ async def fetch_tg_catalogs(session_name: str, kind: str, limit: int,
 
 async def search_telegram(session_name: str, kind: str, query: str,
                           limit: int, progress=None) -> list[CatalogItem]:
-    """Глобальный поиск Telegram: точное название, описание и подписчики."""
+    """Глобальный поиск Telegram: парсер внутри парсера — отдельный запрос
+    по каждому слову запроса, merge, ранжирование по числу совпавших слов."""
     from telethon import functions
-    from telethon.errors import ChannelPrivateError
+    from telethon.errors import ChannelPrivateError, FloodWaitError
     from telethon.tl.types import Channel, Chat
 
     from services.telethon_core import telethon_core
@@ -377,29 +429,53 @@ async def search_telegram(session_name: str, kind: str, query: str,
     if client is None:
         raise CatalogError("Нет доступной сессии для поиска Telegram")
 
-    res = await client(functions.contacts.SearchRequest(q=query, limit=100))
+    words = split_query(query) or [query]
     items: list[CatalogItem] = []
-    for entity in res.chats:
-        if isinstance(entity, Channel) and not entity.megagroup:
-            item_kind = "channel"
-        elif isinstance(entity, Chat) or (isinstance(entity, Channel) and entity.megagroup):
-            item_kind = "chat"
-        else:
+    seen: set[str] = set()
+
+    for word in words:
+        try:
+            res = await client(functions.contacts.SearchRequest(q=word, limit=50))
+        except FloodWaitError as e:
+            logger.warning("Search '%s': FloodWait %ss", word, e.seconds)
+            await asyncio.sleep(min(e.seconds, 30))
             continue
-        if item_kind != kind:
-            continue
-        username = getattr(entity, "username", None) or ""
-        items.append(CatalogItem(
-            title=getattr(entity, "title", None) or "",
-            username=username,
-            link=f"https://t.me/{username}" if username else "",
-            description="",
-            members=getattr(entity, "participants_count", None),
-            source="Поиск Telegram",
-            kind=kind,
-        ))
+        for entity in res.chats:
+            if isinstance(entity, Channel) and not entity.megagroup:
+                item_kind = "channel"
+            elif isinstance(entity, Chat) or (isinstance(entity, Channel) and entity.megagroup):
+                item_kind = "chat"
+            else:
+                continue
+            if item_kind != kind:
+                continue
+            username = getattr(entity, "username", None) or ""
+            key = username or (getattr(entity, "title", None) or "")
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            items.append(CatalogItem(
+                title=getattr(entity, "title", None) or "",
+                username=username,
+                link=f"https://t.me/{username}" if username else "",
+                description="",
+                members=getattr(entity, "participants_count", None),
+                source="Поиск Telegram",
+                kind=kind,
+            ))
+            if len(items) >= limit:
+                break
+        if progress:
+            await progress(len(items))
         if len(items) >= limit:
             break
+        await asyncio.sleep(config.CATALOG_PAGE_DELAY)
+
+    # Ранжирование по релевантности: больше совпавших слов — выше
+    all_words = split_query(query)
+    items.sort(key=lambda it: (_match_score(it.title, it.description,
+                                            it.username, all_words),
+                               it.members or 0), reverse=True)
 
     # Обогащение: описание и точное число подписчиков (первые 100)
     enriched = 0
@@ -440,33 +516,43 @@ async def fetch_tgstat(kind: str, query: str | None, limit: int,
         )
     if not query:
         raise CatalogError("TgStat API работает только с поисковым запросом")
-    async with httpx.AsyncClient(timeout=20) as client:
-        try:
-            resp = await client.get(
-                "https://api.tgstat.ru/channels/search",
-                params={"token": token, "q": query, "limit": min(limit, 50)},
-            )
-        except httpx.HTTPError as e:
-            raise CatalogError(f"TgStat недоступен: {e}") from e
-        data = resp.json()
-    if not data.get("ok"):
-        raise CatalogError(f"TgStat вернул ошибку: {data}")
     items: list[CatalogItem] = []
-    for ch in data.get("result", []):
-        username = (ch.get("username") or "").lstrip("@")
-        items.append(CatalogItem(
-            title=ch.get("title") or username,
-            username=username,
-            link=f"https://t.me/{username}" if username else "",
-            description=ch.get("description") or "",
-            members=ch.get("participants_count"),
-            source="TgStat",
-            kind=kind,
-        ))
+    seen: set[str] = set()
+    # Парсер внутри парсера: запрос по каждому слову отдельно, merge
+    for word in split_query(query) or [query]:
+        async with httpx.AsyncClient(timeout=20) as client:
+            try:
+                resp = await client.get(
+                    "https://api.tgstat.ru/channels/search",
+                    params={"token": token, "q": word, "limit": min(limit, 50)},
+                )
+            except httpx.HTTPError as e:
+                raise CatalogError(f"TgStat недоступен: {e}") from e
+            data = resp.json()
+        if not data.get("ok"):
+            raise CatalogError(f"TgStat вернул ошибку: {data}")
+        for ch in data.get("result", []):
+            username = (ch.get("username") or "").lstrip("@")
+            key = username or ch.get("title") or ""
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            items.append(CatalogItem(
+                title=ch.get("title") or username,
+                username=username,
+                link=f"https://t.me/{username}" if username else "",
+                description=ch.get("description") or "",
+                members=ch.get("participants_count"),
+                source="TgStat",
+                kind=kind,
+            ))
+            if len(items) >= limit:
+                break
+        if progress:
+            await progress(len(items))
         if len(items) >= limit:
             break
-    if progress:
-        await progress(len(items))
+        await asyncio.sleep(config.CATALOG_PAGE_DELAY)
     return items
 
 

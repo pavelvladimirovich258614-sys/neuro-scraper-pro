@@ -70,6 +70,7 @@ QR_2FA_MAX_ATTEMPTS = 3     # Попыток ввода пароля до отм
 # Каталоги чатов и каналов (внешние источники)
 CATALOG_LIMIT = 200            # Максимум записей за один сбор
 CATALOG_PAGE_DELAY = 1.0       # Пауза между страницами/запросами (сек)
+MAX_QUERY_WORDS = 5            # Максимум слов в поисковом запросе
 TGSTAT_API_TOKEN = os.getenv("TGSTAT_API_TOKEN", "")  # api.tgstat.ru (платный)
 VK_API_TOKEN = os.getenv("VK_API_TOKEN", "")          # api.vk.com (нужен токен)
 

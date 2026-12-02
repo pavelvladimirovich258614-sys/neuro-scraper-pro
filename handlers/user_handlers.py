@@ -2270,7 +2270,8 @@ async def process_catalog_query(message: Message, state: FSMContext):
 
     from services.catalog_service import split_query
 
-    words = split_query(query)
+    # Все слова без обрезки — лимит применяем здесь, чтобы показать уведомление
+    words = split_query(query, limit=None)
     if not words:
         await message.answer(
             f"{premium.tg('danger')} Каждое слово — минимум 2 символа. Попробуйте ещё раз:"

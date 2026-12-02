@@ -185,3 +185,39 @@ def test_match_score_relevance():
     assert _match_score("Маркетинг и продажи", "", "mkt", words) == 2
     assert _match_score("Только маркетинг", "", "mkt", words) == 1
     assert _match_score("Стройка", "", "remont", words) == 0
+
+
+def test_split_query_no_limit():
+    """limit=None — все слова (обрезку по config делает хендлер)."""
+    from services.catalog_service import split_query
+
+    q = "эзотерика желания новизна гадания мистика луна"
+    assert len(split_query(q, limit=None)) == 6
+    assert len(split_query(q)) == 5  # по умолчанию режется до 5
+
+
+def test_stem():
+    """Лёгкий стеммер: корень >= 4 символов, однокоренные слова совпадают."""
+    from services.catalog_service import _stem
+
+    assert _stem("эзотерика") == _stem("эзотерический") == "эзотер"
+    assert _stem("мода") == "мода"   # короткие слова не режем
+    assert _stem("Test") == "test"
+    assert _stem("Wishes") == "wish"
+    # «желания»/«желаний»/«новизна»/«новизны» дают корни разной длины —
+    # их сводит префиксное правило в _match_score (см. тест ниже)
+
+
+def test_match_score_stem_matching():
+    """Однокоренные слова находят друг друга (корень + общий префикс)."""
+    from services.catalog_service import _match_score, split_query
+
+    assert _match_score("Эзотерический канал", "", "magic",
+                        split_query("эзотерика")) == 1
+    assert _match_score("Исполнение желаний", "", "wish",
+                        split_query("желания")) == 1
+    assert _match_score("Только новизны", "", "x",
+                        split_query("новизна")) == 1
+    # разные корни — мимо
+    assert _match_score("Стройка", "", "remont",
+                        split_query("новизна")) == 0
