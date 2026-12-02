@@ -112,6 +112,10 @@ def get_main_menu() -> InlineKeyboardMarkup:
              style="primary", icon="group")
     )
     builder.row(
+        _btn("Чаты и каналы (каталоги)", callback_data="catalog_menu",
+             style="success", icon="globe")
+    )
+    builder.row(
         _btn("Добавить аккаунт", callback_data="add_account",
              style="success", icon="plus"),
         _btn("Мои аккаунты", callback_data="my_accounts",
@@ -590,6 +594,88 @@ def get_hidden_members_menu() -> InlineKeyboardMarkup:
     )
     builder.row(
         _btn("Назад", callback_data="back_to_main",
+             style="danger", icon="back")
+    )
+    return builder.as_markup()
+
+
+# ===== КАТАЛОГИ ЧАТОВ И КАНАЛОВ =====
+
+def get_catalog_menu() -> InlineKeyboardMarkup:
+    """Меню раздела «Чаты и каналы» (каталоги)"""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        _btn("Каналы", callback_data="catalog_channels",
+             style="primary", icon="tv"),
+        _btn("Чаты", callback_data="catalog_chats",
+             style="primary", icon="chat"),
+    )
+    builder.row(
+        _btn("Искать каналы", callback_data="catalog_search_channels",
+             style="success", icon="search"),
+    )
+    builder.row(
+        _btn("Искать чаты", callback_data="catalog_search_chats",
+             style="success", icon="search"),
+    )
+    builder.row(
+        _btn("Назад", callback_data="back_to_main",
+             style="danger", icon="back")
+    )
+    return builder.as_markup()
+
+
+def get_catalog_source_menu(kind: str) -> InlineKeyboardMarkup:
+    """Меню выбора источника каталога для каналов/чатов.
+
+    Источники с платными API (TgStat, VK) показываются только если
+    настроены токены в .env.
+    """
+    builder = InlineKeyboardBuilder()
+    if kind == "channel":
+        builder.row(
+            _btn("tgsearch.org — каталог + топ", callback_data="catalog_src_tgsearch_channel",
+                 style="primary", icon="globe")
+        )
+        builder.row(
+            _btn("telegram.menu — топ каналов", callback_data="catalog_src_tmenu_channel",
+                 style="primary", icon="star2")
+        )
+        builder.row(
+            _btn("Каталоги в Telegram", callback_data="catalog_src_tg_cats_channel",
+                 style="primary", icon="list")
+        )
+        if config.TGSTAT_API_TOKEN:
+            builder.row(
+                _btn("TgStat API (поиск)", callback_data="catalog_src_tgstat_channel",
+                     style="success", icon="premium")
+            )
+        if config.VK_API_TOKEN:
+            builder.row(
+                _btn("VK — сообщества", callback_data="catalog_src_vk_channel",
+                     style="success", icon="globe")
+            )
+    else:
+        builder.row(
+            _btn("tgsearch.org — каталог", callback_data="catalog_src_tgsearch_chat",
+                 style="primary", icon="globe")
+        )
+        builder.row(
+            _btn("Каталоги в Telegram", callback_data="catalog_src_tg_cats_chat",
+                 style="primary", icon="list")
+        )
+    builder.row(
+        _btn("Назад", callback_data="catalog_menu",
+             style="danger", icon="back")
+    )
+    return builder.as_markup()
+
+
+def get_catalog_cancel_menu() -> InlineKeyboardMarkup:
+    """Кнопка отмены при вводе поискового запроса"""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        _btn("Отмена", callback_data="catalog_menu",
              style="danger", icon="back")
     )
     return builder.as_markup()

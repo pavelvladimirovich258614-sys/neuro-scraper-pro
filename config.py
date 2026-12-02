@@ -67,6 +67,12 @@ MAX_RECONNECT_ATTEMPTS = 3  # Попытки переподключения кл
 QR_2FA_TIMEOUT = 600        # Сколько ждём пароль от пользователя (сек)
 QR_2FA_MAX_ATTEMPTS = 3     # Попыток ввода пароля до отмены
 
+# Каталоги чатов и каналов (внешние источники)
+CATALOG_LIMIT = 200            # Максимум записей за один сбор
+CATALOG_PAGE_DELAY = 1.0       # Пауза между страницами/запросами (сек)
+TGSTAT_API_TOKEN = os.getenv("TGSTAT_API_TOKEN", "")  # api.tgstat.ru (платный)
+VK_API_TOKEN = os.getenv("VK_API_TOKEN", "")          # api.vk.com (нужен токен)
+
 # UI
 PROGRESS_UPDATE_INTERVAL = 3.0  # Мин. интервал обновления прогресс-бара (сек)
 

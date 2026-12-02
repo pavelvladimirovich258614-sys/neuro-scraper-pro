@@ -344,6 +344,151 @@ class ExcelGenerator:
 
         return name
 
+    # ===== КАТАЛОГИ ЧАТОВ И КАНАЛОВ =====
+
+    def generate_catalog_reports(
+        self,
+        items: list,
+        kind: str,
+        source_name: str,
+        query: str | None = None,
+    ) -> tuple[Path | None, Path | None]:
+        """
+        Отчёты по каталогу каналов/чатов.
+        Excel: № | Название | Описание | Ссылка | Подписчики | Источник
+        TXT: только ссылки, по одной на строку.
+        Returns: (excel_path, txt_path)
+        """
+        try:
+            from services.catalog_service import CatalogItem  # noqa: F401 (тип)
+
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            kind_word = "каналы" if kind == "channel" else "чаты"
+            base = self._sanitize_filename(f"catalog_{kind_word}_{source_name}")
+            base = base.replace(" ", "_").replace("+", "plus")
+
+            excel_path = self.output_dir / f"{base}_{timestamp}.xlsx"
+            txt_path = self.output_dir / f"{base}_{timestamp}.txt"
+
+            self._create_catalog_excel(items, excel_path, kind, source_name, query)
+            self._create_catalog_txt(items, txt_path)
+
+            logger.info("Catalog reports generated: %s, %s (%d items)",
+                        excel_path, txt_path, len(items))
+            return excel_path, txt_path
+        except Exception:
+            logger.exception("Error generating catalog reports:")
+            return None, None
+
+    def _create_catalog_excel(self, items, output_path: Path, kind: str,
+                              source_name: str, query: str | None):
+        """Excel-таблица каталога: жирная шапка, зебра, цвета, автоширина."""
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Каталог"
+
+        kind_word = "каналы" if kind == "channel" else "чаты"
+
+        # Заголовок-шапка отчёта
+        ws.merge_cells("A1:F1")
+        title_cell = ws["A1"]
+        title_cell.value = (f"Каталог {kind_word} — {source_name}"
+                            + (f" · поиск: «{query}»" if query else ""))
+        title_cell.font = Font(bold=True, size=13, color="FFFFFF")
+        title_cell.fill = PatternFill(start_color="1F4E79", end_color="1F4E79",
+                                      fill_type="solid")
+        title_cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 26
+
+        headers = ["№", "Название", "Описание", "Ссылка", "Подписчики", "Источник"]
+        ws.append(headers)
+
+        header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
+        header_font = Font(bold=True, color="FFFFFF", size=11)
+        zebra_fill = PatternFill(start_color="EAF1F8", end_color="EAF1F8", fill_type="solid")
+        top_fill = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")  # топ по подписчикам
+        border = Border(
+            left=Side(style="thin"), right=Side(style="thin"),
+            top=Side(style="thin"), bottom=Side(style="thin"),
+        )
+
+        for cell in ws[2]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = border
+
+        # Данные: сортировка по подписчикам ( где известны) — крупные сверху
+        known = [i for i in items if i.members is not None]
+        unknown = [i for i in items if i.members is None]
+        ordered = sorted(known, key=lambda i: i.members or 0, reverse=True) + unknown
+
+        link_font = Font(color="0563C1", underline="single")
+        bold_font = Font(bold=True)
+
+        for idx, item in enumerate(ordered, 1):
+            ws.append([
+                idx,
+                item.title,
+                (item.description or "")[:500],
+                item.link,
+                item.members if item.members is not None else "—",
+                item.source,
+            ])
+            row_idx = idx + 2
+            # Ссылка — кликабельная
+            link_cell = ws.cell(row=row_idx, column=4)
+            if item.link:
+                link_cell.hyperlink = item.link
+                link_cell.font = link_font
+            # Название жирным
+            ws.cell(row=row_idx, column=2).font = bold_font
+            # Подписчики с разделителями
+            members_cell = ws.cell(row=row_idx, column=5)
+            if isinstance(item.members, int):
+                members_cell.number_format = "#,##0"
+            # Зебра + подсветка топ-10 по подписчикам
+            if idx <= 10 and item.members:
+                for c in ws[row_idx]:
+                    c.fill = top_fill
+            elif idx % 2 == 0:
+                for c in ws[row_idx]:
+                    c.fill = zebra_fill
+
+        ws.freeze_panes = "A3"
+        ws.auto_filter.ref = f"A2:F{len(ordered) + 2}"
+
+        # Автоширина
+        for column in ws.columns:
+            max_length = 0
+            column_letter = get_column_letter(column[0].column)
+            for cell in column:
+                try:
+                    max_length = max(max_length, len(str(cell.value or "")))
+                except Exception:
+                    logger.debug("Non-critical operation failed (ignored)", exc_info=True)
+            adjusted_width = min(max_length + 2, 60)
+            ws.column_dimensions[column_letter].width = adjusted_width
+
+        # Границы для всех ячеек
+        for row in ws.iter_rows(min_row=2):
+            for cell in row:
+                cell.border = border
+
+        wb.save(output_path)
+
+    def _create_catalog_txt(self, items, output_path: Path):
+        """TXT: только ссылки, по одной на строку."""
+        links = []
+        for item in items:
+            if item.link:
+                # Для Telegram-каналов отдаём короткую форму @username-ссылки
+                links.append(item.link)
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(links) + ("\n" if links else ""))
+
 
 # Глобальный экземпляр
 excel_generator = ExcelGenerator()

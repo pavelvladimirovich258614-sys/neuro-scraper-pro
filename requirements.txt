@@ -22,5 +22,9 @@ xlsxwriter==3.2.9
 # Environment Variables
 python-dotenv==1.0.1
 
+# Каталоги чатов и каналов: HTTP-клиент + быстрый HTML-парсер (lexbor)
+httpx==0.29.0
+selectolax==1.0.2
+
 # Database
 aiosqlite==0.20.0

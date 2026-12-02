@@ -101,6 +101,11 @@ class JoinChatStates(StatesGroup):
     enter_link = State()
 
 
+class CatalogStates(StatesGroup):
+    """Состояния для каталогов чатов и каналов"""
+    enter_query = State()  # ввод поискового запроса
+
+
 # Команда /start
 @router.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
@@ -1975,4 +1980,334 @@ async def cmd_cancel(message: Message, state: FSMContext):
     await message.answer(
         f"{premium.tg('danger')} Действие отменено. Вы в главном меню.",
         reply_markup=keyboards.get_main_menu()
+    )
+
+
+# ===== КАТАЛОГИ ЧАТОВ И КАНАЛОВ =====
+
+CATALOG_MENU_TEXT = f"""{premium.tg('globe')} <b><u>Чаты и каналы — каталоги</u></b>
+
+{premium.tg('clipboard')} <b><u>Инструкция:</u></b>
+<blockquote expandable>{premium.tg('clipboard')} 1. Выберите, что собирать: <b>каналы</b> или <b>чаты</b>
+{premium.tg('clipboard')} 2. Выберите источник каталога
+{premium.tg('clipboard')} 3. Дождитесь сбора — получите Excel-таблицу (название,
+описание, ссылка, подписчики) и TXT со ссылками</blockquote>
+
+{premium.tg('search')} <b>Искать каналы / чаты</b> — введите тему, соберём по всем источникам сразу
+
+{premium.tg('link')} <i>Собираются публичные сообщества из открытых каталогов</i>
+{premium.tg('success')} <i>Выберите режим ниже:</i>
+"""
+
+CATALOG_SOURCES_TEXT = f"""{premium.tg('globe')} <b><u>Выберите источник</u></b>
+
+{premium.tg('clipboard')} <i>Соберём каталог из выбранного источника (до {{limit}} записей)</i>
+"""
+
+CATALOG_ASK_QUERY_TEXT = f"""{premium.tg('search')} <b><u>Поиск по теме</u></b>
+
+{premium.tg('clipboard')} Напишите тему или ключевое слово
+{premium.tg('link')} Примеры: <i>маркетинг, фриланс, крипта, недвижимость</i>
+
+{premium.tg('settings')} <i>Соберём до {{limit}} записей из всех доступных источников</i>
+"""
+
+
+def _catalog_progress_text(scanned: int, status: str | None = None) -> str:
+    status_line = f"\n\n{premium.tg('danger')} {status}" if status else ""
+    return (
+        f"{premium.tg('rocket')} <b><u>Сбор каталога...</u></b>\n\n"
+        f"{premium.tg('link')} Найдено: <b>{scanned}</b>"
+        f"{status_line}\n\n"
+        f"{premium.tg('settings')} <i>Пожалуйста, подождите...</i>"
+    )
+
+
+async def _run_catalog_collection(
+    callback: CallbackQuery,
+    state: FSMContext,
+    sources: list[str],
+    kind: str,
+    query: str | None,
+) -> None:
+    """Общий сбор каталога из одного или нескольких источников.
+
+    Прогресс обновляется редактированием сообщения; результат — Excel + TXT.
+    """
+    user_id = callback.from_user.id
+    if user_id in _active_parsings:
+        await callback.answer("Дождитесь завершения текущего сбора", show_alert=True)
+        return
+    _active_parsings.add(user_id)
+
+    limit = config.CATALOG_LIMIT
+    try:
+        progress_msg = callback.message
+        await progress_msg.edit_text(
+            _catalog_progress_text(0), parse_mode="HTML",
+            reply_markup=keyboards.get_parsing_progress_menu(),
+        )
+
+        last_update = [0.0]
+        found_total = [0]
+
+        async def progress(found: int, status: str | None = None) -> None:
+            now = time.time()
+            found_total[0] = max(found_total[0], found)
+            if now - last_update[0] < config.PROGRESS_UPDATE_INTERVAL:
+                return
+            last_update[0] = now
+            try:
+                await progress_msg.edit_text(
+                    _catalog_progress_text(found_total[0], status),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                logger.debug("Progress update skipped", exc_info=True)
+
+        from services import catalog_service
+
+        items: list = []
+        seen: set[str] = set()
+        errors: list[str] = []
+
+        session_name, _is_user = telethon_core.get_smart_session(user_id)
+
+        for source in sources:
+            source_name = catalog_service.SOURCES.get(source, source)
+            await progress(found_total[0], f"Источник: {source_name}")
+            result = await catalog_service.collect(
+                source=source, kind=kind, query=query, limit=limit,
+                session_name=session_name, progress=progress,
+            )
+            errors.extend(result.errors)
+            for item in result.items:
+                key = item.username or item.link
+                if key and key not in seen:
+                    seen.add(key)
+                    items.append(item)
+            await progress(len(items))
+            if len(items) >= limit:
+                break
+
+        items = items[:limit]
+
+        if not items:
+            error_text = "\n".join(errors) or "Ничего не найдено"
+            await progress_msg.edit_text(
+                f"{premium.tg('danger')} <b><u>Ничего не собрали</u></b>\n\n"
+                f"{html.escape(error_text)}",
+                reply_markup=keyboards.get_catalog_menu(),
+                parse_mode="HTML",
+            )
+            return
+
+        # Отчёты
+        await progress_msg.edit_text(
+            f"{premium.tg('doc')} Создаём отчёты...", parse_mode="HTML"
+        )
+        source_name = " + ".join(
+            catalog_service.SOURCES.get(s, s) for s in sources
+        )
+        excel_path, txt_path = excel_generator.generate_catalog_reports(
+            items, kind=kind, source_name=source_name, query=query
+        )
+        if not excel_path or not txt_path:
+            await progress_msg.edit_text(
+                f"{premium.tg('danger')} Ошибка при создании отчётов",
+                reply_markup=keyboards.get_catalog_menu(),
+                parse_mode="HTML",
+            )
+            return
+
+        # Запись в историю
+        await db.add_parsing_history(
+            user_id=user_id,
+            target_link=f"catalog:{'+'.join(sources)}:{query or ''}",
+            parse_type=f"catalog_{kind}",
+            time_filter=None,
+            users_found=len(items),
+            admins_found=0,
+        )
+
+        kind_word = "каналов" if kind == "channel" else "чатов"
+        with_members = len([i for i in items if i.members])
+
+        # Excel
+        await callback.message.answer_document(
+            FSInputFile(excel_path),
+            caption=(
+                f"{premium.tg('doc')} <b><u>Каталог {kind_word}</u></b>\n\n"
+                f"{premium.tg('globe')} Источник: <b>{html.escape(source_name)}</b>\n"
+                f"{premium.tg('link')} Найдено: <b>{len(items)}</b>\n"
+                f"{premium.tg('group')} С числом подписчиков: <b>{with_members}</b>"
+                + (f"\n{premium.tg('search')} Запрос: <b>{html.escape(query)}</b>" if query else "")
+            ),
+            parse_mode="HTML",
+        )
+
+        # TXT (только ссылки)
+        await callback.message.answer_document(
+            FSInputFile(txt_path),
+            caption=f"{premium.tg('link')} <b><u>Ссылки</u></b>\n\n<i>По одной на строку — готово к рассылке</i>",
+            parse_mode="HTML",
+        )
+
+        await progress_msg.edit_text(
+            f"{premium.tg('success')} <b><u>Готово!</u></b>\n\n"
+            f"<blockquote>{premium.tg('globe')} Источник: <b>{html.escape(source_name)}</b>\n"
+            f"{premium.tg('link')} Собрано: <b>{len(items)}</b> {kind_word}\n"
+            f"{premium.tg('doc')} Файлы: Excel + TXT</blockquote>",
+            parse_mode="HTML",
+        )
+
+        # Удаляем файлы после отправки
+        try:
+            excel_path.unlink()
+            txt_path.unlink()
+        except Exception:
+            logger.debug("Non-critical operation failed (ignored)", exc_info=True)
+
+    except Exception as e:
+        logger.error("Catalog collection error: %s", e)
+        with contextlib.suppress(TelegramBadRequest):
+            await callback.message.edit_text(
+                f"{premium.tg('danger')} <b>Ошибка:</b> {html.escape(str(e))}",
+                reply_markup=keyboards.get_catalog_menu(),
+                parse_mode="HTML",
+            )
+    finally:
+        _active_parsings.discard(user_id)
+        await state.clear()
+        await callback.answer()
+
+
+@router.callback_query(F.data == "catalog_menu")
+async def show_catalog_menu(callback: CallbackQuery, state: FSMContext):
+    """Раздел «Чаты и каналы»: инструкция сверху + выбор режима"""
+    await state.clear()
+    try:
+        await callback.message.edit_text(
+            CATALOG_MENU_TEXT,
+            reply_markup=keyboards.get_catalog_menu(),
+            parse_mode="HTML",
+        )
+    except TelegramBadRequest:
+        await callback.message.answer(
+            CATALOG_MENU_TEXT,
+            reply_markup=keyboards.get_catalog_menu(),
+            parse_mode="HTML",
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "catalog_channels")
+async def catalog_channels_menu(callback: CallbackQuery, state: FSMContext):
+    """Выбор источника для каталога каналов"""
+    await state.clear()
+    await callback.message.edit_text(
+        CATALOG_SOURCES_TEXT.format(limit=config.CATALOG_LIMIT),
+        reply_markup=keyboards.get_catalog_source_menu("channel"),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "catalog_chats")
+async def catalog_chats_menu(callback: CallbackQuery, state: FSMContext):
+    """Выбор источника для каталога чатов"""
+    await state.clear()
+    await callback.message.edit_text(
+        CATALOG_SOURCES_TEXT.format(limit=config.CATALOG_LIMIT),
+        reply_markup=keyboards.get_catalog_source_menu("chat"),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "catalog_search_channels")
+async def catalog_search_channels(callback: CallbackQuery, state: FSMContext):
+    """Поиск каналов: запрос на ввод темы"""
+    await state.clear()
+    await state.set_state(CatalogStates.enter_query)
+    await state.update_data(catalog_kind="channel")
+    await callback.message.edit_text(
+        CATALOG_ASK_QUERY_TEXT.format(limit=config.CATALOG_LIMIT),
+        reply_markup=keyboards.get_catalog_cancel_menu(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "catalog_search_chats")
+async def catalog_search_chats(callback: CallbackQuery, state: FSMContext):
+    """Поиск чатов: запрос на ввод темы"""
+    await state.clear()
+    await state.set_state(CatalogStates.enter_query)
+    await state.update_data(catalog_kind="chat")
+    await callback.message.edit_text(
+        CATALOG_ASK_QUERY_TEXT.format(limit=config.CATALOG_LIMIT),
+        reply_markup=keyboards.get_catalog_cancel_menu(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(CatalogStates.enter_query)
+async def process_catalog_query(message: Message, state: FSMContext):
+    """Ввод темы поиска: собираем из всех доступных источников сразу"""
+    query = (message.text or "").strip()
+    if message.from_user.id in _active_parsings:
+        await message.answer("Дождитесь завершения текущего сбора")
+        return
+    if not (2 <= len(query) <= 64):
+        await message.answer(
+            f"{premium.tg('danger')} Запрос должен быть от 2 до 64 символов. Попробуйте ещё раз:"
+        )
+        return
+
+    data = await state.get_data()
+    kind = data.get("catalog_kind", "channel")
+
+    # Источники для поиска: поиск Telegram всегда; tgsearch всегда;
+    # TgStat — если настроен API-ключ
+    sources = ["tg_search", "tgsearch"]
+    if config.TGSTAT_API_TOKEN:
+        sources.append("tgstat")
+
+    # Служебное сообщение, которое будет редактироваться прогрессом
+    status_msg = await message.answer(
+        _catalog_progress_text(0), parse_mode="HTML",
+        reply_markup=keyboards.get_parsing_progress_menu(),
+    )
+
+    class _Cb:
+        """Адаптер под _run_catalog_collection (ожидает callback.message)."""
+        def __init__(self, msg: Message):
+            self.message = msg
+            self.from_user = message.from_user
+
+        async def answer(self, *args, **kwargs):
+            return None
+
+    await state.update_data(catalog_kind=kind)
+    await _run_catalog_collection(
+        _Cb(status_msg), state, sources, kind, query
+    )
+
+
+@router.callback_query(F.data.startswith("catalog_src_"))
+async def catalog_source_selected(callback: CallbackQuery, state: FSMContext):
+    """Выбран источник каталога: запускаем сбор (каналы или чаты)"""
+    parts = callback.data.split("_")  # catalog_src_{source}_{kind}
+    if len(parts) < 4:
+        await callback.answer("Неизвестный источник", show_alert=True)
+        return
+    source = parts[2]
+    kind = parts[3]
+    if kind not in ("channel", "chat"):
+        kind = "channel"
+    await state.clear()
+    await _run_catalog_collection(
+        callback, state, [source], kind, None
     )
