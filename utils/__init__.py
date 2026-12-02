@@ -1,1 +1,1 @@
-"""Utils package for NeuroScraper Pro Bot"""
+"""Utils package for AutoClaw Bot"""

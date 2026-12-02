@@ -136,16 +136,24 @@ async def cmd_start(message: Message, state: FSMContext):
 
 {premium.tg("channel")} Подпишитесь на наш канал, чтобы получить доступ ко всем функциям бота.
 """
-        await message.answer(
-            subscribe_text,
-            reply_markup=keyboards.get_subscription_check_menu(),
-            parse_mode="HTML"
-        )
+        try:
+            await message.answer_photo(
+                FSInputFile(config.LOGO_PATH),
+                caption=subscribe_text,
+                reply_markup=keyboards.get_subscription_check_menu(),
+                parse_mode="HTML"
+            )
+        except Exception:
+            await message.answer(
+                subscribe_text,
+                reply_markup=keyboards.get_subscription_check_menu(),
+                parse_mode="HTML"
+            )
         return  # Прерываем выполнение, не показываем главное меню
 
     # ===== ПОЛЬЗОВАТЕЛЬ ПОДПИСАН - показываем главное меню =====
     welcome_text = f"""
-{premium.tg("rocket")} <b><u>NeuroScraper Pro</u></b>
+{premium.tg("rocket")} <b><u>AutoClaw</u></b>
 
 {premium.tg("chart")} <i>Профессиональный парсер аудитории Telegram</i>
 
@@ -162,11 +170,20 @@ async def cmd_start(message: Message, state: FSMContext):
 {premium.tg("success")} <i>Выберите действие в меню ниже:</i>
 """
 
-    await message.answer(
-        welcome_text,
-        reply_markup=keyboards.get_main_menu(),
-        parse_mode="HTML"
-    )
+    try:
+        await message.answer_photo(
+            FSInputFile(config.LOGO_PATH),
+            caption=welcome_text,
+            reply_markup=keyboards.get_main_menu(),
+            parse_mode="HTML"
+        )
+    except Exception:
+        # Логотип недоступен — отправляем текстом
+        await message.answer(
+            welcome_text,
+            reply_markup=keyboards.get_main_menu(),
+            parse_mode="HTML"
+        )
 
 
 # ===== CALLBACK ДЛЯ ПРОВЕРКИ ПОДПИСКИ =====
@@ -187,7 +204,7 @@ async def check_subscription_callback(callback: CallbackQuery):
         # Пользователь подписан - показываем главное меню
         await callback.message.edit_text(
             f"""
-{premium.tg("rocket")} <b><u>NeuroScraper Pro</u></b>
+{premium.tg("rocket")} <b><u>AutoClaw</u></b>
 
 {premium.tg("chart")} <i>Профессиональный парсер аудитории Telegram</i>
 
@@ -1988,20 +2005,15 @@ async def cmd_cancel(message: Message, state: FSMContext):
 CATALOG_MENU_TEXT = f"""{premium.tg('globe')} <b><u>Чаты и каналы — каталоги</u></b>
 
 {premium.tg('clipboard')} <b><u>Инструкция:</u></b>
-<blockquote expandable>{premium.tg('clipboard')} 1. Выберите, что собирать: <b>каналы</b> или <b>чаты</b>
-{premium.tg('clipboard')} 2. Выберите источник каталога
-{premium.tg('clipboard')} 3. Дождитесь сбора — получите Excel-таблицу (название,
-описание, ссылка, подписчики) и TXT со ссылками</blockquote>
+<blockquote expandable>{premium.tg('clipboard')} 1. Нажмите <b>Каналы</b> или <b>Чаты</b>
+{premium.tg('clipboard')} 2. Напишите тему или ключевое слово
+{premium.tg('clipboard')} 3. Соберём со всех источников сразу — получите Excel-таблицу
+(название, описание, ссылка, подписчики) и TXT со ссылками</blockquote>
 
-{premium.tg('search')} <b>Искать каналы / чаты</b> — введите тему, соберём по всем источникам сразу
+{premium.tg('search')} <b>Источники:</b> поиск Telegram, tgsearch.org, каталоги Telegram, TgStat (если подключён)
 
 {premium.tg('link')} <i>Собираются публичные сообщества из открытых каталогов</i>
 {premium.tg('success')} <i>Выберите режим ниже:</i>
-"""
-
-CATALOG_SOURCES_TEXT = f"""{premium.tg('globe')} <b><u>Выберите источник</u></b>
-
-{premium.tg('clipboard')} <i>Соберём каталог из выбранного источника (до {{limit}} записей)</i>
 """
 
 CATALOG_ASK_QUERY_TEXT = f"""{premium.tg('search')} <b><u>Поиск по теме</u></b>
@@ -2009,7 +2021,7 @@ CATALOG_ASK_QUERY_TEXT = f"""{premium.tg('search')} <b><u>Поиск по тем
 {premium.tg('clipboard')} Напишите тему или ключевое слово
 {premium.tg('link')} Примеры: <i>маркетинг, фриланс, крипта, недвижимость</i>
 
-{premium.tg('settings')} <i>Соберём до {{limit}} записей из всех доступных источников</i>
+{premium.tg('settings')} <i>Соберём до {{limit}} записей со всех источников</i>
 """
 
 
@@ -2203,31 +2215,7 @@ async def show_catalog_menu(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "catalog_channels")
 async def catalog_channels_menu(callback: CallbackQuery, state: FSMContext):
-    """Выбор источника для каталога каналов"""
-    await state.clear()
-    await callback.message.edit_text(
-        CATALOG_SOURCES_TEXT.format(limit=config.CATALOG_LIMIT),
-        reply_markup=keyboards.get_catalog_source_menu("channel"),
-        parse_mode="HTML",
-    )
-    await callback.answer()
-
-
-@router.callback_query(F.data == "catalog_chats")
-async def catalog_chats_menu(callback: CallbackQuery, state: FSMContext):
-    """Выбор источника для каталога чатов"""
-    await state.clear()
-    await callback.message.edit_text(
-        CATALOG_SOURCES_TEXT.format(limit=config.CATALOG_LIMIT),
-        reply_markup=keyboards.get_catalog_source_menu("chat"),
-        parse_mode="HTML",
-    )
-    await callback.answer()
-
-
-@router.callback_query(F.data == "catalog_search_channels")
-async def catalog_search_channels(callback: CallbackQuery, state: FSMContext):
-    """Поиск каналов: запрос на ввод темы"""
+    """Каталог каналов: сразу просим тему, собираем со всех источников"""
     await state.clear()
     await state.set_state(CatalogStates.enter_query)
     await state.update_data(catalog_kind="channel")
@@ -2239,9 +2227,9 @@ async def catalog_search_channels(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(F.data == "catalog_search_chats")
-async def catalog_search_chats(callback: CallbackQuery, state: FSMContext):
-    """Поиск чатов: запрос на ввод темы"""
+@router.callback_query(F.data == "catalog_chats")
+async def catalog_chats_menu(callback: CallbackQuery, state: FSMContext):
+    """Каталог чатов: сразу просим тему, собираем со всех источников"""
     await state.clear()
     await state.set_state(CatalogStates.enter_query)
     await state.update_data(catalog_kind="chat")
@@ -2255,7 +2243,7 @@ async def catalog_search_chats(callback: CallbackQuery, state: FSMContext):
 
 @router.message(CatalogStates.enter_query)
 async def process_catalog_query(message: Message, state: FSMContext):
-    """Ввод темы поиска: собираем из всех доступных источников сразу"""
+    """Ввод темы: собираем со ВСЕХ источников сразу, дедуп, файлы"""
     query = (message.text or "").strip()
     if message.from_user.id in _active_parsings:
         await message.answer("Дождитесь завершения текущего сбора")
@@ -2269,9 +2257,8 @@ async def process_catalog_query(message: Message, state: FSMContext):
     data = await state.get_data()
     kind = data.get("catalog_kind", "channel")
 
-    # Источники для поиска: поиск Telegram всегда; tgsearch всегда;
-    # TgStat — если настроен API-ключ
-    sources = ["tg_search", "tgsearch"]
+    # Все источники сразу; TgStat — если настроен API-ключ
+    sources = ["tg_search", "tgsearch", "tg_cats"]
     if config.TGSTAT_API_TOKEN:
         sources.append("tgstat")
 
@@ -2293,21 +2280,4 @@ async def process_catalog_query(message: Message, state: FSMContext):
     await state.update_data(catalog_kind=kind)
     await _run_catalog_collection(
         _Cb(status_msg), state, sources, kind, query
-    )
-
-
-@router.callback_query(F.data.startswith("catalog_src_"))
-async def catalog_source_selected(callback: CallbackQuery, state: FSMContext):
-    """Выбран источник каталога: запускаем сбор (каналы или чаты)"""
-    parts = callback.data.split("_")  # catalog_src_{source}_{kind}
-    if len(parts) < 4:
-        await callback.answer("Неизвестный источник", show_alert=True)
-        return
-    source = parts[2]
-    kind = parts[3]
-    if kind not in ("channel", "chat"):
-        kind = "channel"
-    await state.clear()
-    await _run_catalog_collection(
-        callback, state, [source], kind, None
     )

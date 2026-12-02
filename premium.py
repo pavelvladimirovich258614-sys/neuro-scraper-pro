@@ -1,5 +1,5 @@
 """
-Premium design system for NeuroScraper Pro
+Premium design system for AutoClaw
 Custom (premium) emoji IDs and Rich Text helpers (Bot API 9.4)
 
 - В тексте: premium.tg("rocket") -> <tg-emoji emoji-id="...">🚀</tg-emoji>

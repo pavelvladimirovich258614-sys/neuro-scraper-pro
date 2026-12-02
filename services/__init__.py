@@ -1,4 +1,4 @@
-"""Services package for NeuroScraper Pro Bot"""
+"""Services package for AutoClaw Bot"""
 
 from .telethon_core import ParsedUser, ParsingResult, TelethonCore
 

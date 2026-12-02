@@ -1,5 +1,5 @@
 """
-Configuration module for NeuroScraper Pro Bot
+Configuration module for AutoClaw Bot
 Loads environment variables and provides application settings
 """
 
@@ -93,3 +93,6 @@ APP_VERSION = "1.0"
 # System session (for admin/public parsing)
 SYSTEM_SESSION_NAME = "system_session"
 SYSTEM_SESSION_PATH = SESSIONS_DIR / f"{SYSTEM_SESSION_NAME}.session"
+
+# Логотип бота (картинка в /start)
+LOGO_PATH = BASE_DIR / "assets" / "autoclaw_logo.png"

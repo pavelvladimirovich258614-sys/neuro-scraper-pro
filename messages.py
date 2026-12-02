@@ -1,5 +1,5 @@
 """
-Messages module for NeuroScraper Pro Bot
+Messages module for AutoClaw Bot
 Centralized storage for all bot text messages
 
 Дизайн: Rich Text / расширенное форматирование (Bot API 9.4)
@@ -17,7 +17,7 @@ class BotMessages:
 
     # === Главное меню ===
     WELCOME = f"""
-{premium.tg("rocket")} <b><u>NeuroScraper Pro</u></b>
+{premium.tg("rocket")} <b><u>AutoClaw</u></b>
 
 {premium.tg("chart")} <i>Профессиональный парсер аудитории Telegram</i>
 

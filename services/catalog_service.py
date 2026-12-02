@@ -1,5 +1,5 @@
 """
-Catalog service for NeuroScraper Pro
+Catalog service for AutoClaw
 Сбор каталогов публичных каналов и чатов из внешних источников.
 
 Источники:
@@ -220,7 +220,18 @@ TG_CATALOG_CHANNELS = (
 )
 
 
+def _matches_query(item_title: str, item_desc: str, item_username: str,
+                   query: str | None) -> bool:
+    """Фильтр каталогов по теме: вхождение запроса в название/описание/username."""
+    if not query:
+        return True
+    q = query.lower().strip()
+    haystack = f"{item_title} {item_desc} {item_username}".lower()
+    return q in haystack
+
+
 async def fetch_tg_catalogs(session_name: str, kind: str, limit: int,
+                            query: str | None = None,
                             progress=None) -> list[CatalogItem]:
     """Парсинг постов каталогов-каналов в Telegram: @username/t.me-ссылки
     из постов, затем обогащение через get_entity + GetFullChannel."""
@@ -292,8 +303,12 @@ async def fetch_tg_catalogs(session_name: str, kind: str, limit: int,
         except Exception:
             pass
 
+        entity_title = getattr(entity, "title", None) or name
+        if not _matches_query(entity_title, description, name, query):
+            continue
+
         items.append(CatalogItem(
-            title=getattr(entity, "title", None) or name,
+            title=entity_title,
             username=name,
             link=f"https://t.me/{name}",
             description=description,
@@ -503,7 +518,7 @@ async def collect(source: str, kind: str, query: str | None, limit: int,
             if not session_name:
                 raise CatalogError("Нет доступной сессии")
             result.items = await fetch_tg_catalogs(session_name, kind, limit,
-                                                   progress)
+                                                   query=query, progress=progress)
         elif source == "tgstat":
             result.items = await fetch_tgstat(kind, query, limit, progress)
         elif source == "vk":

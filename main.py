@@ -1,5 +1,5 @@
 """
-NeuroScraper Pro - Main Entry Point
+AutoClaw - Main Entry Point
 Professional Telegram Audience Parser Bot
 """
 
@@ -100,7 +100,7 @@ async def setup_bot_commands(bot: Bot):
 
 async def on_startup(bot: Bot):
     """Действия при запуске бота"""
-    logger.info("Starting NeuroScraper Pro Bot...")
+    logger.info("Starting AutoClaw Bot...")
 
     # Инициализация базы данных
     await db.init_db()
@@ -125,7 +125,7 @@ async def on_startup(bot: Bot):
 
 async def on_shutdown():
     """Действия при остановке бота"""
-    logger.info("Shutting down NeuroScraper Pro Bot...")
+    logger.info("Shutting down AutoClaw Bot...")
 
     # Graceful shutdown: даём активным парсингам завершиться (до 30 секунд)
     from handlers.user_handlers import _active_parsings

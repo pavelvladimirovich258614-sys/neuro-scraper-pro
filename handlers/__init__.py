@@ -1,1 +1,1 @@
-"""Handlers package for NeuroScraper Pro Bot"""
+"""Handlers package for AutoClaw Bot"""

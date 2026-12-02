@@ -1,1 +1,1 @@
-# Middlewares package for NeuroScraper Pro Bot
+# Middlewares package for AutoClaw Bot

@@ -146,3 +146,14 @@ def test_catalog_excel_report(tmp_path):
     # TXT: только ссылки, крупнейший сверху
     txt = txt_path.read_text(encoding="utf-8").strip().splitlines()
     assert txt == ["https://t.me/kanal_a", "https://t.me/kanal_b", "https://t.me/kanal_v"]
+
+
+def test_matches_query():
+    """Фильтр каталогов по теме: название/описание/username."""
+    from services.catalog_service import _matches_query
+
+    assert _matches_query("Маркетинг про", "", "kanal", "маркетинг")
+    assert _matches_query("Канал", "про маркетинг и продажу", "kanal", "маркетинг")
+    assert _matches_query("Канал", "", "marketing_chat", "MARKETING")
+    assert not _matches_query("Канал", "", "kanal", "маркетинг")
+    assert _matches_query("Канал", "", "kanal", None)  # без запроса — всё проходит

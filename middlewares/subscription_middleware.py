@@ -1,5 +1,5 @@
 """
-Subscription Check Middleware for NeuroScraper Pro Bot
+Subscription Check Middleware for AutoClaw Bot
 Checks user subscription to required channel on every action
 """
 

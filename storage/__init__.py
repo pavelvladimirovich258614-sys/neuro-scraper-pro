@@ -1,4 +1,4 @@
-"""Storage package for NeuroScraper Pro Bot"""
+"""Storage package for AutoClaw Bot"""
 
 from .sqlite_storage import SQLiteStorage
 

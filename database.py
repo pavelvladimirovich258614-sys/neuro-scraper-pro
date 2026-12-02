@@ -1,5 +1,5 @@
 """
-Database module for NeuroScraper Pro Bot
+Database module for AutoClaw Bot
 Manages user data, parsing limits, and session tracking
 """
 

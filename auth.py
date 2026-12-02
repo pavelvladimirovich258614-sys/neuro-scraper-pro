@@ -1,5 +1,5 @@
 """
-Standalone Authentication Script for NeuroScraper Pro
+Standalone Authentication Script for AutoClaw
 Creates Telegram session file for the bot
 
 Run this BEFORE starting the main bot to create system_session.
@@ -28,7 +28,7 @@ SESSION_PATH = os.path.join(SESSIONS_DIR, SESSION_NAME)
 async def authorize():
     """Async authorization function"""
     print("=" * 60)
-    print("       NeuroScraper Pro - Session Authorization Tool")
+    print("       AutoClaw - Session Authorization Tool")
     print("=" * 60)
     print()
 
