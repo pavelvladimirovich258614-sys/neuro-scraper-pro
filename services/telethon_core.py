@@ -28,6 +28,7 @@ from telethon.errors import (
     UserDeactivatedError,
 )
 from telethon.errors.rpcerrorlist import AuthKeyError
+from telethon.password import compute_check as password_compute_check
 from telethon.tl.functions.channels import JoinChannelRequest
 from telethon.tl.functions.messages import ImportChatInviteRequest
 from telethon.tl.functions.users import GetFullUserRequest
@@ -390,6 +391,10 @@ class TelethonCore:
           клиент отключён, .session-файл сохранён с данными авторизации
         - success=False, status="TIMEOUT" — не отсканирован до истечения,
           нужно qr.recreate() и повторить
+        - success=False, status="PASSWORD_NEEDED" — на аккаунте включён
+          облачный пароль (2FA): после скана Telegram требует пароль.
+          Клиент QR-сессии остаётся подключённым; завершить вход —
+          через complete_qr_login_password(session_name, password)
         - success=False, status=<текст ошибки>
 
         После TIMEOUT клиент остаётся подключённым — recreate() переиспользует
@@ -399,6 +404,12 @@ class TelethonCore:
             await qr.wait(timeout=timeout)
         except TimeoutError:
             return False, "TIMEOUT", None
+        except errors.SessionPasswordNeededError:
+            # На аккаунте включена 2FA: телефон подтвердил токен, но Telegram
+            # требует облачный пароль, прежде чем выдать авторизацию
+            # (ExportLoginTokenRequest → SESSION_PASSWORD_NEEDED).
+            logger.info(f"QR login: 2FA password required for {session_name}")
+            return False, "PASSWORD_NEEDED", None
         except Exception as e:
             logger.error(f"QR wait error for {session_name}: {e}")
             return False, str(e), None
@@ -415,6 +426,85 @@ class TelethonCore:
         self.active_sessions[session_name] = True
         self.qr_pending.discard(session_name)
         logger.info(f"QR login success for session {session_name} (phone={phone})")
+
+        client = self.clients.pop(session_name, None)
+        if client:
+            try:
+                await client.disconnect()
+            except Exception:
+                logger.debug("Non-critical operation failed (ignored)", exc_info=True)
+
+        return True, "OK", phone
+
+    async def complete_qr_login_password(
+        self, session_name: str, password: str
+    ) -> tuple[bool, str, str | None]:
+        """
+        Завершить QR-вход при включённой 2FA (облачном пароле).
+
+        Вызывается после finish_qr_login → "PASSWORD_NEEDED": клиент QR-сессии
+        ещё подключён (qr_pending держит сессию), телефон токен подтвердил.
+
+        Порядок по протоколу Telegram: account.getPassword → SRP-проверка
+        пароля → auth.checkPassword → повторный auth.exportLoginToken →
+        auth.loginTokenSuccess.
+
+        Возвращает: (success, status, phone)
+        - success=True, status="OK" — вход завершён, клиент отключён
+        - success=False, status="WRONG_PASSWORD" — неверный пароль (можно
+          повторить; клиент остаётся подключённым)
+        - success=False, status=<текст ошибки>
+        """
+        client = self.clients.get(session_name)
+        if not client:
+            return False, "QR-сессия потеряна. Начните заново.", None
+
+        try:
+            pwd_info = await client(functions.account.GetPasswordRequest())
+            check = password_compute_check(pwd_info, password)
+            authz = await client(functions.auth.CheckPasswordRequest(check))
+        except errors.PasswordHashInvalidError:
+            logger.info(f"QR 2FA: wrong password for {session_name}")
+            return False, "WRONG_PASSWORD", None
+        except FloodWaitError as e:
+            # Telegram ограничивает число попыток ввода пароля
+            return False, f"Слишком много попыток. Подождите {e.seconds} сек", None
+        except Exception as e:
+            logger.error(f"QR 2FA check failed for {session_name}: {e}")
+            return False, str(e), None
+
+        # Пароль принят: доигрываем обмен токеном, чтобы подтверждение с
+        # телефона закрылось. Повторный exportLoginToken обычно отдаёт
+        # loginTokenSuccess; если Telegram снова просит пароль — авторизация
+        # уже получена через CheckPassword, используем её.
+        user = getattr(authz, "user", None)
+        try:
+            resp = await client(functions.auth.ExportLoginTokenRequest(
+                config.API_ID, config.API_HASH, []
+            ))
+            if isinstance(resp, types.auth.LoginTokenMigrateTo):
+                await client._switch_dc(resp.dc_id)
+                resp = await client(functions.auth.ImportLoginTokenRequest(resp.token))
+            if isinstance(resp, types.auth.LoginTokenSuccess):
+                user = resp.authorization.user
+        except errors.SessionPasswordNeededError:
+            pass  # авторизация уже есть из CheckPassword
+        except Exception as e:
+            # Токен-обмен не критичен: пароль принят и сессия авторизована
+            logger.warning(f"QR 2FA token re-export failed for {session_name}: {e}")
+
+        if not user:
+            return False, "Не удалось получить профиль после входа", None
+
+        try:
+            await client._on_login(user)
+        except Exception:
+            logger.debug("Non-critical operation failed (ignored)", exc_info=True)
+
+        phone = f"+{user.phone}" if user.phone else None
+        self.active_sessions[session_name] = True
+        self.qr_pending.discard(session_name)
+        logger.info(f"QR login success (2FA) for session {session_name} (phone={phone})")
 
         client = self.clients.pop(session_name, None)
         if client:

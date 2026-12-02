@@ -78,6 +78,7 @@ async def check_subscription(bot, user_id: int, skip_cache: bool = False) -> boo
 class AddAccountStates(StatesGroup):
     """Состояния для добавления аккаунта (QR-авторизация)"""
     waiting_for_qr = State()
+    waiting_for_2fa = State()  # облачный пароль запрошен после скана QR
 
 
 class ParsingStates(StatesGroup):
@@ -239,6 +240,10 @@ QR_MAX_ATTEMPTS = 12
 # Активные QR-авторизации: {user_id: asyncio.Task} — одна на пользователя
 _qr_login_tasks: dict[int, asyncio.Task] = {}
 
+# Очереди облачных паролей 2FA: {user_id: asyncio.Queue} — хендлер сообщения
+# кладёт пароль, фоновый QR-цикл забирает (FSM-хранилище не сериализуемо).
+_qr_password_inputs: dict[int, asyncio.Queue] = {}
+
 
 def _qr_caption() -> str:
     """Подпись под QR-кодом."""
@@ -309,6 +314,84 @@ async def _rerender_qr(bot: Bot, chat_id: int, message_id: int, url: str) -> boo
         return False
 
 
+async def _handle_2fa_password(bot: Bot, user_id: int, chat_id: int, message_id: int,
+                               session_name: str, state: FSMContext) -> bool:
+    """Спросить облачный пароль 2FA и завершить QR-вход. True — аккаунт добавлен.
+
+    Пароль приходит из _qr_password_inputs (хендлер waiting_for_2fa) и сразу
+    удаляется из чата. Клиент QR-сессии остаётся подключённым до успеха.
+    """
+    queue = _qr_password_inputs.setdefault(user_id, asyncio.Queue())
+    remaining = config.QR_2FA_MAX_ATTEMPTS
+
+    while remaining > 0:
+        await _edit_qr_caption(
+            bot, chat_id, message_id,
+            f"{premium.tg('settings')} <b><u>Облачный пароль (2FA)</u></b>\n\n"
+            f"На аккаунте включена двухфакторная защита — Telegram требует пароль "
+            f"после подтверждения QR-кода.\n\n"
+            f"{premium.tg('list')} Пришлите пароль следующим сообщением.\n"
+            f"{premium.tg('danger')} <i>Сообщение с паролем будет удалено сразу после проверки.</i>",
+            reply_markup=keyboards.get_cancel_button()
+        )
+        await state.set_state(AddAccountStates.waiting_for_2fa)
+
+        try:
+            password = await asyncio.wait_for(queue.get(), timeout=config.QR_2FA_TIMEOUT)
+        except TimeoutError:
+            await _edit_qr_caption(
+                bot, chat_id, message_id,
+                f"{premium.tg('danger')} <b><u>Время на ввод пароля истекло</u></b>\n\n"
+                f"Нажмите «Отмена» и добавьте аккаунт заново.",
+                reply_markup=keyboards.get_cancel_button()
+            )
+            await state.clear()
+            return False
+
+        ok, status, phone = await telethon_core.complete_qr_login_password(session_name, password)
+
+        if ok:
+            await db.save_user_session(user_id, phone, session_name)
+            await _edit_qr_caption(
+                bot, chat_id, message_id,
+                f"{premium.tg('success')} <b><u>Аккаунт успешно добавлен!</u></b>\n\n"
+                f"{premium.tg('list')} Номер: <code>{html.escape(phone or 'неизвестен')}</code>\n\n"
+                f"Теперь вы можете использовать этот аккаунт для парсинга закрытых чатов.",
+                reply_markup=keyboards.get_main_menu()
+            )
+            await state.clear()
+            return True
+
+        remaining -= 1
+        if status == "WRONG_PASSWORD" and remaining > 0:
+            await _edit_qr_caption(
+                bot, chat_id, message_id,
+                f"{premium.tg('danger')} <b><u>Неверный пароль</u></b>\n\n"
+                f"{premium.tg('list')} Осталось попыток: <b>{remaining}</b>. Пришлите пароль ещё раз.",
+                reply_markup=keyboards.get_cancel_button()
+            )
+            continue
+
+        await _edit_qr_caption(
+            bot, chat_id, message_id,
+            f"{premium.tg('danger')} <b><u>Ошибка авторизации</u></b>\n\n"
+            f"{html.escape(str(status))}\n\n"
+            f"Нажмите «Отмена» и попробуйте ещё раз.",
+            reply_markup=keyboards.get_cancel_button()
+        )
+        await state.clear()
+        return False
+
+    await _edit_qr_caption(
+        bot, chat_id, message_id,
+        f"{premium.tg('danger')} <b><u>Попытки пароля исчерпаны</u></b>\n\n"
+        f"Нажмите «Отмена» и добавьте аккаунт заново.",
+        reply_markup=keyboards.get_cancel_button()
+    )
+    await state.clear()
+    return False
+
+
 async def _qr_login_loop(bot: Bot, user_id: int, chat_id: int, message_id: int,
                          session_name: str, state: FSMContext, qr) -> None:
     """Фоновый цикл QR-авторизации: ждёт сканирование, обновляет код, завершает вход."""
@@ -330,6 +413,15 @@ async def _qr_login_loop(bot: Bot, user_id: int, chat_id: int, message_id: int,
                     reply_markup=keyboards.get_main_menu()
                 )
                 await state.clear()
+                return
+
+            if status == "PASSWORD_NEEDED":
+                # 2FA: клиент QR-сессии остаётся подключённым; спрашиваем
+                # облачный пароль в чате и завершаем вход. success=True
+                # отменяет abort в finally — сессия уже авторизована.
+                success = await _handle_2fa_password(
+                    bot, user_id, chat_id, message_id, session_name, state
+                )
                 return
 
             if status != "TIMEOUT":
@@ -373,12 +465,32 @@ async def _qr_login_loop(bot: Bot, user_id: int, chat_id: int, message_id: int,
         await state.clear()
     finally:
         _qr_login_tasks.pop(user_id, None)
+        _qr_password_inputs.pop(user_id, None)
         if not success:
             # Незавершённая авторизация: отключаем клиента и удаляем пустой .session
             try:
                 await telethon_core.abort_qr_login(session_name)
             except Exception as e:
                 logger.warning(f"QR abort cleanup failed for {session_name}: {e}")
+
+
+@router.message(AddAccountStates.waiting_for_2fa)
+async def receive_2fa_password(message: Message, state: FSMContext):
+    """Принять облачный пароль 2FA: удалить сообщение и передать в QR-цикл."""
+    queue = _qr_password_inputs.get(message.from_user.id)
+    # Пароль не должен оставаться в чате — удаляем независимо от того,
+    # жив ли QR-процесс
+    with contextlib.suppress(Exception):
+        await message.delete()
+    if queue is None:
+        await state.clear()
+        await message.answer(
+            f"{premium.tg('danger')} QR-сессия не активна. Начните заново: "
+            f"«Добавить аккаунт» в главном меню.",
+            reply_markup=keyboards.get_main_menu()
+        )
+        return
+    queue.put_nowait(message.text or "")
 
 
 @router.callback_query(F.data == "add_account")
