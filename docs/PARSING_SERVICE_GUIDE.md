@@ -1,5 +1,9 @@
 # ParsingService - Руководство по использованию
 
+> ⚠️ **Устарело.** Модуль `services/parsing_service.py` удалён 2026-12-01 как мёртвый код
+> (внешних импортов не имел). Актуальное ядро парсинга — `services/telethon_core.py`,
+> состояние проекта — [README.md](../README.md) и [CHECKPOINTS.md](../CHECKPOINTS.md).
+
 ## Что было создано
 
 Файл `services/parsing_service.py` - сервисный слой для бизнес-логики парсинга.

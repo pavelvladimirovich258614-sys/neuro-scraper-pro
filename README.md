@@ -4,10 +4,10 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white" alt="Python"/>
-  <img src="https://img.shields.io/badge/aiogram-3.10-2CA5E0?logo=telegram&logoColor=white" alt="aiogram"/>
-  <img src="https://img.shields.io/badge/Telethon-1.36-0088cc?logo=telegram&logoColor=white" alt="Telethon"/>
+  <img src="https://img.shields.io/badge/aiogram-3.34-2CA5E0?logo=telegram&logoColor=white" alt="aiogram"/>
+  <img src="https://img.shields.io/badge/Telethon-1.46-0088cc?logo=telegram&logoColor=white" alt="Telethon"/>
   <img src="https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite"/>
-  <img src="https://img.shields.io/badge/tests-57%20passed-3fb950" alt="Tests"/>
+  <img src="https://img.shields.io/badge/tests-47%20passed-3fb950" alt="Tests"/>
   <img src="https://img.shields.io/badge/license-educational-8957e5" alt="License"/>
 </p>
 
@@ -34,12 +34,13 @@
 |-----------|-----------|
 | **Парсинг каналов** | Комментаторы последних постов · комментаторы конкретного поста |
 | **Парсинг чатов** | Участники группы (список) · активные (по сообщениям) · «Мои чаты» по диалогам |
-| **Фильтры** | День · неделя · месяц · 3 месяца · за всё время (до 200 постов) |
-| **Доп. данные** | Парсинг bio · эвристическое определение пола · отметка premium |
-| **Многоаккаунтность** | Системная сессия + пользовательские аккаунты (2FA) для закрытых чатов |
-| **Отчёты** | Excel (Users / Admins / Raw / Statistics) + TXT-список `@username` |
-| **Монетизация** | Лимит бесплатных парсингов · премиум · реферальная программа |
-| **Админка** | Премиум, сброс лимитов, статистика, рассылки, управление админами |
+| **Фильтры** | Окно активности: сутки · 3 дня · 7 дней · без фильтра |
+| **Лимиты сбора** | Выбор 200 / 300 / 500 участников или сообщений (кнопки + ввод) |
+| **Доп. данные** | Парсинг bio · эвристическое определение пола · отметка premium · телефон (если не скрыт) · дата последней активности |
+| **Многоаккаунтность** | Системная сессия + пользовательские аккаунты через QR-вход для закрытых чатов |
+| **Отчёты** | Excel (Участники / Администраторы / Raw / Statistics) + TXT-список `@username` |
+| **Доступ** | Только по подписке на канал (проверка на каждом действии) |
+| **Админка** | Премиум, статистика, рассылки, управление админами |
 
 ---
 
@@ -98,7 +99,7 @@ python main.py
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q          # 57 тестов: БД, конкурентность, парсер ссылок, валидация, throttle
+pytest -q          # 47 тестов: БД, конкурентность, парсер ссылок, Excel-экспорт, throttle, переиспользование сессий
 ```
 
 Тесты покрывают критичный слой: лимиты и рефералы, **конкурентную запись в БД**
@@ -123,15 +124,15 @@ neuro-scraper-pro/
 ├── middlewares/
 │   ├── subscription_middleware.py   # проверка подписки (единая is_user_subscribed)
 │   └── throttle_middleware.py       # анти-дабл-клик
+├── premium.py                  # Премиум-эмодзи (Bot API 9.4)
 ├── services/
-│   ├── telethon_core.py        # Ядро парсинга (per-session locks, FloodWait)
-│   └── parsing_service.py      # Сервисный слой / валидация
+│   └── telethon_core.py        # Ядро парсинга (per-session locks, FloodWait, QR)
 ├── storage/
 │   └── sqlite_storage.py       # Персистентный FSM (переживает рестарт)
 ├── utils/
 │   ├── excel_generator.py      # Excel + TXT отчёты
 │   └── link_parser.py          # Чистый разбор ссылок (t.me/..., t.me/c/...)
-├── tests/                      # pytest (57 тестов)
+├── tests/                      # pytest (47 тестов)
 ├── requirements.txt
 └── requirements-dev.txt
 ```
@@ -154,7 +155,7 @@ neuro-scraper-pro/
 
 - **Стабильность:** единое соединение SQLite (WAL+Lock), сериализация Telegram-сессий, персистентный FSM, graceful shutdown, глобальный error-handler.
 - **Анти-детект:** случайные задержки, батчинг, корректная обработка `FloodWaitError`, имитация устройства.
-- **Конфиденциальность:** сессии хранятся локально (`sessions/`), `ADMIN_ID` исключён из отчётов, пароли 2FA удаляются из чата, секреты — только в `.env`.
+- **Конфиденциальность:** сессии хранятся локально (`sessions/`), аккаунт парсящей сессии и админ бота исключены из результатов парсинга (self-exclusion), пароли 2FA удаляются из чата, секреты — только в `.env`.
 
 ---
 
