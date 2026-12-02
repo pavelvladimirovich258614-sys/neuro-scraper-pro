@@ -4,6 +4,10 @@ aiogram==3.34.0
 # Telegram Client for Parsing
 telethon==1.46.0
 
+# C-extension: ускоряет шифрование MTProto (aes-ige) в 2-4 раза при массовых
+# выгрузках; Telethon подхватывает автоматически, если установлен
+cryptg==0.5.0
+
 # Retry/backoff for Telethon calls (replaces hand-written backoff)
 tenacity==9.2.1
 
