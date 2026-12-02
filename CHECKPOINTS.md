@@ -5,6 +5,40 @@
 
 ---
 
+## КТ-5 (2026-12-02) — QR-вход с 2FA: fix и живая проверка
+
+**Коммит:** `a51e652`
+
+### Root-cause вчерашних сбоев QR-входа
+- На аккаунте включён облачный пароль: после скана `ExportLoginTokenRequest`
+  возвращает `SESSION_PASSWORD_NEEDED`, старый флоу падал в «Ошибка авторизации».
+
+### Фикс
+- `services/telethon_core.py`: `finish_qr_login` маппит
+  `SessionPasswordNeededError` → статус `PASSWORD_NEEDED` (клиент остаётся
+  подключённым); новый метод `complete_qr_login_password` (getPassword →
+  compute_check → CheckPassword → повторный exportLoginToken → _on_login),
+  `WRONG_PASSWORD` отличим, ретрай.
+- `handlers/user_handlers.py`: FSM `AddAccountStates.waiting_for_2fa`,
+  хендлер `receive_2fa_password` (сообщение с паролем удаляется сразу),
+  до 3 попыток, timeout 600 c, очередь `_qr_password_inputs`.
+- `config.py`: `QR_2FA_TIMEOUT=600`, `QR_2FA_MAX_ATTEMPTS=3`.
+- `tests/test_qr_2fa.py`: 4 регрессионных теста.
+
+### Проверка
+- `pytest`: 51 passed; `ruff check .`: 0 замечаний.
+- Живая проверка на сервере (2026-12-02): скан QR → запрос 2FA-пароля →
+  «QR login success (2FA)» за 12 секунд, сессия сохранена.
+
+### Известные ограничения (не баг)
+- Приватная группа видна только аккаунту-участнику: системная сессия и
+  добавленный аккаунт не состоят в целевой группе → нужен QR-скан
+  аккаунта-участника либо инвайт-ссылка (ограничение Telegram).
+- HIDDEN_MEMBERS (скрытые участники): парсятся только активные по
+  сообщениям — код обрабатывает, ошибка не падает.
+
+---
+
 ## КТ-4 (2026-12-01) — Боевая готовность: рефакторинг + приватные чаты + лимиты 500
 
 **Коммит:** `828a2dc` · **Тег:** `v1.0.0-battle-ready`
