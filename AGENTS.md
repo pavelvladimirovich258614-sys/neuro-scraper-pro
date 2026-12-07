@@ -1,8 +1,9 @@
 # AGENTS.md — NeuroScraper Pro
 
 Боевой Telegram-бот парсер аудитории (@Paul_AutoClawbot). Актуальное состояние и
-журнал контрольных точек — [CHECKPOINTS.md](CHECKPOINTS.md), история изменений —
-[CHANGELOG.md](CHANGELOG.md).
+журнал контрольных точек — [CHECKPOINTS.md](CHECKPOINTS.md), статус «что готово /
+что дальше» — [PROGRESS.md](PROGRESS.md) и [progress.json](progress.json),
+история изменений — [CHANGELOG.md](CHANGELOG.md).
 
 ## Стек (не менять без обоснования)
 
