@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery
 
 import keyboards
 import premium
+from utils.safe_edit import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ router = Router()
 @router.callback_query(F.data == "help")
 async def show_help(callback: CallbackQuery):
     """Показать меню помощи"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('help')} <b><u>Раздел помощи</u></b>\n\n"
         f"{premium.tg('success')} <i>Выберите интересующую тему:</i>",
         reply_markup=keyboards.get_help_menu(),
@@ -57,7 +58,7 @@ async def help_channels(callback: CallbackQuery):
 {premium.tg("help")} <b>Примечание:</b>
 <i>Для парсинга публичных каналов используйте системную сессию.</i>
 """
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         text,
         reply_markup=keyboards.get_help_menu(),
         parse_mode="HTML"
@@ -92,7 +93,7 @@ async def help_chats(callback: CallbackQuery):
 {premium.tg("premium")} Список администраторов
 {premium.tg("chart")} Статистика активности</blockquote>
 """
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         text,
         reply_markup=keyboards.get_help_menu(),
         parse_mode="HTML"
@@ -132,7 +133,7 @@ async def help_account(callback: CallbackQuery):
 {premium.tg("settings")} <b>Управление аккаунтами:</b>
 <i>В разделе «Мои аккаунты» вы можете просмотреть и удалить аккаунты.</i>
 """
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         text,
         reply_markup=keyboards.get_help_menu(),
         parse_mode="HTML"

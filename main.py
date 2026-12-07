@@ -24,6 +24,7 @@ from handlers import help as help_handlers
 from middlewares.subscription_middleware import SubscriptionMiddleware
 from middlewares.throttle_middleware import CallbackThrottleMiddleware
 from storage import SQLiteStorage
+from utils.safe_edit import safe_edit
 
 # Настройка логирования
 logging.basicConfig(
@@ -171,7 +172,7 @@ async def on_error(event, bot: Bot = None):
             if cq.message:
                 # Подменяем текущее сообщение, а не копим стопку новых
                 try:
-                    await cq.message.edit_text(text, reply_markup=get_main_menu())
+                    await safe_edit(cq.message, text, reply_markup=get_main_menu())
                 except TelegramBadRequest:
                     # медиа-сообщение (например, QR) текстом не редактируется
                     try:

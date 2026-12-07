@@ -2,20 +2,29 @@
   "project": "NeuroScraper Pro",
   "brand": "AutoClaw",
   "bot_username": "@Paul_AutoClawbot",
-  "updated": "2026-12-02",
+  "updated": "2026-12-07",
   "current_checkpoint": "KT-6",
   "status": "battle-ready",
   "git": {
     "branch": "main",
-    "last_commit": "35f5672",
+    "last_commit": "see git log",
     "tag": "v1.0.0-battle-ready",
-    "tag_pending_for": ["KT-5", "KT-6"],
+    "tag_pending_for": [
+      "KT-5",
+      "KT-6"
+    ],
     "synced_with_origin": true,
     "remote": "https://github.com/pavelvladimirovich258614-sys/neuro-scraper-pro.git"
   },
   "quality": {
-    "tests": { "passed": 62, "failed": 0 },
-    "lint_ruff": { "findings": 0, "config": "pyproject.toml" },
+    "tests": {
+      "passed": 71,
+      "failed": 0
+    },
+    "lint_ruff": {
+      "findings": 0,
+      "config": "pyproject.toml"
+    },
     "stack": {
       "python": "3.12",
       "aiogram": "3.34.0",
@@ -32,20 +41,68 @@
     "path": "/opt/neuro-scraper-pro",
     "service": "neuro-scraper",
     "service_status": "active",
-    "deployed_checkpoint": "KT-6",
-    "deployed_kt6_markers": ["services/catalog_service.py", "config.MAX_QUERY_WORDS"],
+    "deployed_checkpoint": "KT-6 + safe_edit fix (1.1.0)",
+    "deployed_kt6_markers": [
+      "services/catalog_service.py",
+      "config.MAX_QUERY_WORDS"
+    ],
     "post_deploy_check": "scripts/post_deploy_check.sh"
   },
   "features": [
-    { "name": "parsing_public", "desc": "Парсинг публичных каналов/чатов, лимиты 200/300/500", "status": "done", "kt": 4 },
-    { "name": "parsing_private_by_id", "desc": "Закрытые чаты по числовому ID через аккаунт из «Мои Чаты»", "status": "done", "kt": 4 },
-    { "name": "active_windows", "desc": "Активные участники за 1/3/7 дней", "status": "done", "kt": 4 },
-    { "name": "admins_separation", "desc": "Отдельный лист админов в Excel, золотая заливка", "status": "done", "kt": 4 },
-    { "name": "self_exclusion", "desc": "Аккаунт сессии и админ бота исключены из выдачи", "status": "done", "kt": 4 },
-    { "name": "reports", "desc": "Единая выгрузка Excel + TXT (generate_reports)", "status": "done", "kt": 4 },
-    { "name": "qr_login_2fa", "desc": "QR-вход с облачным паролем (2FA), 3 попытки, timeout 600с", "status": "done", "kt": 5 },
-    { "name": "catalogs", "desc": "Каталоги чатов/каналов: поиск Telegram + tgsearch + каталоги TG (+TgStat/VK по ключу), v4", "status": "done", "kt": 6 },
-    { "name": "tgstat_vk_apis", "desc": "Кнопки TgStat/VK появляются после ключей в .env", "status": "waiting_keys", "kt": 6 }
+    {
+      "name": "parsing_public",
+      "desc": "Парсинг публичных каналов/чатов, лимиты 200/300/500",
+      "status": "done",
+      "kt": 4
+    },
+    {
+      "name": "parsing_private_by_id",
+      "desc": "Закрытые чаты по числовому ID через аккаунт из «Мои Чаты»",
+      "status": "done",
+      "kt": 4
+    },
+    {
+      "name": "active_windows",
+      "desc": "Активные участники за 1/3/7 дней",
+      "status": "done",
+      "kt": 4
+    },
+    {
+      "name": "admins_separation",
+      "desc": "Отдельный лист админов в Excel, золотая заливка",
+      "status": "done",
+      "kt": 4
+    },
+    {
+      "name": "self_exclusion",
+      "desc": "Аккаунт сессии и админ бота исключены из выдачи",
+      "status": "done",
+      "kt": 4
+    },
+    {
+      "name": "reports",
+      "desc": "Единая выгрузка Excel + TXT (generate_reports)",
+      "status": "done",
+      "kt": 4
+    },
+    {
+      "name": "qr_login_2fa",
+      "desc": "QR-вход с облачным паролем (2FA), 3 попытки, timeout 600с",
+      "status": "done",
+      "kt": 5
+    },
+    {
+      "name": "catalogs",
+      "desc": "Каталоги чатов/каналов: поиск Telegram + tgsearch + каталоги TG (+TgStat/VK по ключу), v4",
+      "status": "done",
+      "kt": 6
+    },
+    {
+      "name": "tgstat_vk_apis",
+      "desc": "Кнопки TgStat/VK появляются после ключей в .env",
+      "status": "waiting_keys",
+      "kt": 6
+    }
   ],
   "open_items": [
     {
@@ -81,5 +138,8 @@
     "HIDDEN_MEMBERS: если админы скрыли список участников — доступны только активные по сообщениям (ограничение Telegram)",
     "Приватная группа видна только аккаунту-участнику",
     "Рестарт сервиса прерывает незавершённые QR-авторизации"
+  ],
+  "fixed_recently": [
+    "safe_edit: фото-сообщения (лого /start) больше не роняют клики — 105 мест переведены на utils/safe_edit.py (исправляет «Произошла ошибка» от 3-5 дек)"
   ]
 }

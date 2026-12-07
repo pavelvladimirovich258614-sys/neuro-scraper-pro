@@ -25,6 +25,7 @@ import config
 import keyboards
 import premium
 from database import db
+from utils.safe_edit import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ async def admin_give_premium_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("❌ Нет прав", show_alert=True)
         return
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         "👤 <b>Выдача премиума</b>\n\n"
         "Отправьте ID пользователя:",
         reply_markup=keyboards.get_cancel_button(),
@@ -144,7 +145,7 @@ async def admin_revoke_premium_start(callback: CallbackQuery, state: FSMContext)
         await callback.answer("❌ Нет прав", show_alert=True)
         return
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         "📉 <b>Отзыв премиума</b>\n\n"
         "Отправьте ID пользователя, у которого нужно забрать премиум:",
         reply_markup=keyboards.get_cancel_button(),
@@ -221,7 +222,7 @@ async def admin_stats(callback: CallbackQuery):
 {premium.tg('channel')} <b>Доступ:</b> по подписке на канал
 """
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         text,
         reply_markup=keyboards.get_admin_menu(),
         parse_mode="HTML"
@@ -350,7 +351,7 @@ async def admin_add_admin_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("❌ Только главный админ может добавлять админов", show_alert=True)
         return
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('plus')} <b><u>Добавление админа бота</u></b>\n\n"
         "Отправьте Telegram ID пользователя, которого хотите сделать админом:\n\n"
         "<i>Пользователь сможет управлять премиумом и просматривать статистику.</i>",
@@ -418,7 +419,7 @@ async def admin_remove_admin_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("❌ Только главный админ может удалять админов", show_alert=True)
         return
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('danger')} <b><u>Удаление админа бота</u></b>\n\n"
         "Отправьте Telegram ID админа, которого хотите удалить:\n\n"
         "<i>Главного админа удалить нельзя.</i>",
@@ -493,7 +494,7 @@ async def admin_list_admins(callback: CallbackQuery):
         text += f"   ID: <code>{user_id}</code>\n"
         text += f"   {username}\n\n"
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         text,
         reply_markup=keyboards.get_admin_menu(),
         parse_mode="HTML"
@@ -504,7 +505,7 @@ async def admin_list_admins(callback: CallbackQuery):
 @router.callback_query(F.data == "back_to_admin_menu")
 async def back_to_admin_menu(callback: CallbackQuery):
     """Возврат в админ-панель"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('premium')} <b><u>Админ-панель</u></b>\n\n{premium.tg('settings')} <i>Выберите действие:</i>",
         reply_markup=keyboards.get_admin_menu(),
         parse_mode="HTML"
@@ -546,7 +547,7 @@ async def admin_broadcast_all_start(callback: CallbackQuery, state: FSMContext):
     broadcast_data["target_ids"] = all_users
     await state.update_data(broadcast=broadcast_data)
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('channel')} <b><u>Массовая рассылка</u></b>\n\n"
         f"{premium.tg('group')} Получателей: <b>{user_count}</b> пользователей\n\n"
         f"{premium.tg('settings')} <b>Шаг 1/4: Картинка</b>\n"
@@ -570,7 +571,7 @@ async def admin_broadcast_ids_start(callback: CallbackQuery, state: FSMContext):
     broadcast_data["mode"] = "ids"
     await state.update_data(broadcast=broadcast_data)
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('target')} <b><u>Рассылка по ID</u></b>\n\n"
         f"{premium.tg('settings')} Отправьте список Telegram ID пользователей.\n\n"
         "<i>Можно через пробел, запятую или с новой строки:</i>\n"
@@ -678,7 +679,7 @@ async def process_broadcast_photo_edit(message: Message, state: FSMContext):
 @router.callback_query(F.data == "broadcast_skip_photo")
 async def broadcast_skip_photo(callback: CallbackQuery, state: FSMContext):
     """Пропуск шага с фото"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('list')} <b><u>Шаг 2/4: Текст сообщения</u></b>\n\n"
         f"{premium.tg('settings')} Отправьте текст рассылки.\n\n"
         "<i>Поддерживается HTML-форматирование:</i>\n"
@@ -695,7 +696,7 @@ async def broadcast_skip_photo(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "broadcast_photo_next")
 async def broadcast_photo_next(callback: CallbackQuery, state: FSMContext):
     """Переход к шагу текста после фото"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('list')} <b><u>Шаг 2/4: Текст сообщения</u></b>\n\n"
         f"{premium.tg('settings')} Отправьте текст рассылки.\n\n"
         "<i>Поддерживается HTML-форматирование:</i>\n"
@@ -712,7 +713,7 @@ async def broadcast_photo_next(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "broadcast_replace_photo")
 async def broadcast_replace_photo(callback: CallbackQuery, state: FSMContext):
     """Замена фото"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('settings')} <b><u>Замена фото</u></b>\n\n"
         f"Отправьте новое фото:",
         reply_markup=keyboards.get_broadcast_text_menu(),
@@ -730,7 +731,7 @@ async def broadcast_delete_photo(callback: CallbackQuery, state: FSMContext):
     broadcast_data["photo_id"] = None
     await state.update_data(broadcast=broadcast_data)
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('danger')} Фото удалено.\n\n"
         f"{premium.tg('settings')} <b>Шаг 1/4: Картинка</b>\n"
         "Отправьте фото или нажмите «Пропустить»:",
@@ -810,7 +811,7 @@ async def process_broadcast_text_edit(message: Message, state: FSMContext):
 @router.callback_query(F.data == "broadcast_edit_text")
 async def broadcast_edit_text(callback: CallbackQuery, state: FSMContext):
     """Редактирование текста"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('list')} <b><u>Редактирование текста</u></b>\n\n"
         f"Отправьте новый текст рассылки:",
         reply_markup=keyboards.get_broadcast_text_menu(),
@@ -830,7 +831,7 @@ async def broadcast_text_next(callback: CallbackQuery, state: FSMContext):
     if broadcast_data.get("button_text") and broadcast_data.get("button_url"):
         button_info = f"\n\nТекущая кнопка: [{broadcast_data['button_text']}]({broadcast_data['button_url']})"
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('target')} <b><u>Шаг 3/4: URL-кнопка</u></b>\n\n"
         f"Хотите добавить кнопку со ссылкой под сообщением?{button_info}",
         reply_markup=keyboards.get_broadcast_button_menu(),
@@ -845,7 +846,7 @@ async def broadcast_text_next(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "broadcast_add_button")
 async def broadcast_add_button(callback: CallbackQuery, state: FSMContext):
     """Добавление кнопки"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('target')} <b><u>Добавление URL-кнопки</u></b>\n\n"
         "Отправьте данные кнопки в формате:\n"
         "<code>Текст кнопки | https://ссылка.com</code>\n\n"
@@ -921,7 +922,7 @@ async def broadcast_button_back(callback: CallbackQuery, state: FSMContext):
     if broadcast_data.get("button_text") and broadcast_data.get("button_url"):
         button_info = f"\n\nТекущая кнопка: [{broadcast_data['button_text']}]({broadcast_data['button_url']})"
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('target')} <b><u>Шаг 3/4: URL-кнопка</u></b>\n\n"
         f"Хотите добавить кнопку со ссылкой под сообщением?{button_info}",
         reply_markup=keyboards.get_broadcast_button_menu(),
@@ -937,7 +938,7 @@ async def broadcast_skip_button(callback: CallbackQuery, state: FSMContext):
     broadcast_data = data.get("broadcast", get_default_broadcast_data())
     pin_enabled = broadcast_data.get("pin_enabled", False)
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('list')} <b><u>Шаг 4/4: Закрепление</u></b>\n\n"
         f"Закрепить сообщение в чате у получателей?\n"
         "<i>(Старое закреплённое сообщение будет откреплено)</i>",
@@ -955,7 +956,7 @@ async def broadcast_button_next(callback: CallbackQuery, state: FSMContext):
     broadcast_data = data.get("broadcast", get_default_broadcast_data())
     pin_enabled = broadcast_data.get("pin_enabled", False)
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('list')} <b><u>Шаг 4/4: Закрепление</u></b>\n\n"
         f"Закрепить сообщение в чате у получателей?\n"
         "<i>(Старое закреплённое сообщение будет откреплено)</i>",
@@ -975,7 +976,7 @@ async def broadcast_delete_button(callback: CallbackQuery, state: FSMContext):
     broadcast_data["button_url"] = None
     await state.update_data(broadcast=broadcast_data)
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('danger')} Кнопка удалена.\n\n"
         f"{premium.tg('target')} <b>Шаг 3/4: URL-кнопка</b>\n\n"
         "Хотите добавить кнопку со ссылкой под сообщением?",
@@ -1000,7 +1001,7 @@ async def broadcast_toggle_pin(callback: CallbackQuery, state: FSMContext):
     pin_enabled = broadcast_data["pin_enabled"]
     status_text = "включено ✅" if pin_enabled else "выключено ❌"
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('list')} <b><u>Шаг 4/4: Закрепление</u></b>\n\n"
         f"Закрепление: <b>{status_text}</b>\n\n"
         f"Закрепить сообщение в чате у получателей?\n"
@@ -1040,7 +1041,7 @@ async def broadcast_preview(callback: CallbackQuery, state: FSMContext, bot: Bot
         f"<i>Ниже — сообщение как его увидят пользователи:</i>"
     )
 
-    await callback.message.edit_text(info_text, parse_mode="HTML")
+    await safe_edit(callback.message, info_text, parse_mode="HTML")
 
     # Формируем клавиатуру с URL-кнопкой если есть
     reply_markup = None
@@ -1093,7 +1094,7 @@ async def broadcast_preview(callback: CallbackQuery, state: FSMContext, bot: Bot
 @router.callback_query(F.data == "broadcast_edit")
 async def broadcast_edit(callback: CallbackQuery, state: FSMContext):
     """Меню выбора что редактировать"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('settings')} <b><u>Редактирование рассылки</u></b>\n\n"
         "Что вы хотите изменить?",
         reply_markup=keyboards.get_broadcast_edit_menu(),
@@ -1109,7 +1110,7 @@ async def broadcast_edit_photo_step(callback: CallbackQuery, state: FSMContext):
     broadcast_data = data.get("broadcast", get_default_broadcast_data())
 
     if broadcast_data.get("photo_id"):
-        await callback.message.edit_text(
+        await safe_edit(callback.message,
             f"{premium.tg('settings')} <b><u>Редактирование картинки</u></b>\n\n"
             "Текущее фото загружено.\n"
             "Выберите действие:",
@@ -1117,7 +1118,7 @@ async def broadcast_edit_photo_step(callback: CallbackQuery, state: FSMContext):
             parse_mode="HTML"
         )
     else:
-        await callback.message.edit_text(
+        await safe_edit(callback.message,
             f"{premium.tg('settings')} <b><u>Картинка</u></b>\n\n"
             "Отправьте фото или нажмите «Пропустить»:",
             reply_markup=keyboards.get_broadcast_photo_menu()
@@ -1130,7 +1131,7 @@ async def broadcast_edit_photo_step(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "broadcast_edit_text_step")
 async def broadcast_edit_text_step(callback: CallbackQuery, state: FSMContext):
     """Редактирование текста из меню редактирования"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('list')} <b><u>Редактирование текста</u></b>\n\n"
         "Отправьте новый текст рассылки:",
         reply_markup=keyboards.get_broadcast_text_menu(),
@@ -1147,7 +1148,7 @@ async def broadcast_edit_button_step(callback: CallbackQuery, state: FSMContext)
     broadcast_data = data.get("broadcast", get_default_broadcast_data())
 
     if broadcast_data.get("button_text") and broadcast_data.get("button_url"):
-        await callback.message.edit_text(
+        await safe_edit(callback.message,
             f"🔘 <b>Редактирование кнопки</b>\n\n"
             f"Текущая кнопка:\n"
             f"<b>Текст:</b> {broadcast_data['button_text']}\n"
@@ -1157,7 +1158,7 @@ async def broadcast_edit_button_step(callback: CallbackQuery, state: FSMContext)
             parse_mode="HTML"
         )
     else:
-        await callback.message.edit_text(
+        await safe_edit(callback.message,
             "🔘 <b>URL-кнопка</b>\n\n"
             "Хотите добавить кнопку со ссылкой под сообщением?",
             reply_markup=keyboards.get_broadcast_button_menu(),
@@ -1175,7 +1176,7 @@ async def broadcast_edit_pin_step(callback: CallbackQuery, state: FSMContext):
     broadcast_data = data.get("broadcast", get_default_broadcast_data())
     pin_enabled = broadcast_data.get("pin_enabled", False)
 
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         "📌 <b>Закрепление</b>\n\n"
         "Закрепить сообщение в чате у получателей?",
         reply_markup=keyboards.get_broadcast_pin_menu(pin_enabled),
@@ -1190,7 +1191,7 @@ async def broadcast_edit_pin_step(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "broadcast_cancel")
 async def broadcast_cancel(callback: CallbackQuery, state: FSMContext):
     """Отмена рассылки"""
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('danger')} <b><u>Отменить рассылку?</u></b>\n\n"
         "Все введённые данные будут потеряны.",
         reply_markup=keyboards.get_broadcast_confirm_cancel_menu(),
@@ -1203,7 +1204,7 @@ async def broadcast_cancel(callback: CallbackQuery, state: FSMContext):
 async def broadcast_confirm_cancel(callback: CallbackQuery, state: FSMContext):
     """Подтверждение отмены рассылки"""
     await state.clear()
-    await callback.message.edit_text(
+    await safe_edit(callback.message,
         f"{premium.tg('danger')} Рассылка отменена.\n\n"
         f"{premium.tg('back')} Возвращаю в админ-панель.",
         reply_markup=keyboards.get_admin_menu()
@@ -1232,7 +1233,7 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
     await callback.answer("🚀 Запускаю рассылку...")
 
     # Отправляем сообщение о начале
-    status_msg = await callback.message.edit_text(
+    status_msg = await safe_edit(callback.message,
         f"{premium.tg('rocket')} <b><u>Рассылка запущена!</u></b>\n\n"
         f"{premium.tg('group')} Получателей: {len(target_ids)}\n"
         f"{premium.tg('settings')} Прогресс: 0/{len(target_ids)} (0%)",
@@ -1312,7 +1313,7 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
         if idx % 10 == 0 or idx == len(target_ids):
             progress_percent = int((idx / len(target_ids)) * 100)
             try:
-                await status_msg.edit_text(
+                await safe_edit(status_msg,
                     f"{premium.tg('rocket')} <b><u>Рассылка в процессе...</u></b>\n\n"
                     f"{premium.tg('group')} Получателей: {len(target_ids)}\n"
                     f"{premium.tg('settings')} Прогресс: {idx}/{len(target_ids)} ({progress_percent}%)\n\n"
@@ -1329,7 +1330,7 @@ async def broadcast_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
     elapsed_time = round(time.time() - start_time, 1)
 
     # Финальный отчёт
-    await status_msg.edit_text(
+    await safe_edit(status_msg,
         f"{premium.tg('success')} <b><u>Рассылка завершена!</u></b>\n\n"
         f"{premium.tg('success')} Успешно доставлено: {success_count}\n"
         f"{premium.tg('danger')} Бот заблокирован: {blocked_count}\n"

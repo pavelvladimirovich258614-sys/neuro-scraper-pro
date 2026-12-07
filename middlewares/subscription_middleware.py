@@ -13,6 +13,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 
 import keyboards
 from database import db
+from utils.safe_edit import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +130,7 @@ class SubscriptionMiddleware(BaseMiddleware):
         try:
             if isinstance(event, CallbackQuery):
                 # Для callback — редактируем сообщение
-                await event.message.edit_text(
+                await safe_edit(event.message,
                     text,
                     reply_markup=keyboard,
                     parse_mode="HTML"
